@@ -110,10 +110,11 @@ export class VoxelEngine {
         { block: BlockId.TORCH, count: 12 },
         { block: BlockId.GLASS, count: 12 },
         { block: BlockId.TNT, count: 4 },
-        { block: BlockId.GRASS, count: 16 },
+        null,
         null,
         null,
       ],
+      backpack: new Array(18).fill(null),
     };
   }
 
@@ -633,11 +634,21 @@ export class VoxelEngine {
     for (const s of this.player.hotbar) {
       if (!s || (s.block === block && s.count < 99)) return true;
     }
+    for (const s of this.player.backpack) {
+      if (!s || (s.block === block && s.count < 99)) return true;
+    }
     return false;
   }
 
   addItem(block: BlockId, count: number): boolean {
     for (const s of this.player.hotbar) {
+      if (s && s.block === block && s.count < 99) {
+        s.count = Math.min(99, s.count + count);
+        this.onHotbarChange?.();
+        return true;
+      }
+    }
+    for (const s of this.player.backpack) {
       if (s && s.block === block && s.count < 99) {
         s.count = Math.min(99, s.count + count);
         this.onHotbarChange?.();
@@ -651,12 +662,32 @@ export class VoxelEngine {
         return true;
       }
     }
+    for (let i = 0; i < this.player.backpack.length; i++) {
+      if (!this.player.backpack[i]) {
+        this.player.backpack[i] = { block, count: Math.min(99, count) };
+        this.onHotbarChange?.();
+        return true;
+      }
+    }
     return false;
+  }
+
+  swapBackpackWithHotbar(bagIdx: number): void {
+    if (bagIdx < 0 || bagIdx >= this.player.backpack.length) return;
+    const h = this.player.selectedSlot;
+    const tmp = this.player.hotbar[h];
+    this.player.hotbar[h] = this.player.backpack[bagIdx];
+    this.player.backpack[bagIdx] = tmp;
+    soundEngine.playPickup();
+    this.onHotbarChange?.();
   }
 
   countItem(block: BlockId): number {
     let total = 0;
     for (const s of this.player.hotbar) {
+      if (s && s.block === block) total += s.count;
+    }
+    for (const s of this.player.backpack) {
       if (s && s.block === block) total += s.count;
     }
     return total;
@@ -674,6 +705,15 @@ export class VoxelEngine {
     if (!this.player.creative) {
       for (const ing of recipe.ingredients) {
         let rem = ing.count;
+        for (let i = 0; i < this.player.backpack.length && rem > 0; i++) {
+          const s = this.player.backpack[i];
+          if (s && s.block === ing.block) {
+            const take = Math.min(s.count, rem);
+            s.count -= take;
+            rem -= take;
+            if (s.count <= 0) this.player.backpack[i] = null;
+          }
+        }
         for (let i = 0; i < this.player.hotbar.length && rem > 0; i++) {
           const s = this.player.hotbar[i];
           if (s && s.block === ing.block) {
@@ -923,6 +963,7 @@ export class VoxelEngine {
           hp: this.player.hp,
           creative: this.player.creative,
           hotbar: this.player.hotbar,
+          backpack: this.player.backpack,
         },
         dayTime: this.dayTime,
       };
@@ -953,6 +994,9 @@ export class VoxelEngine {
         if (Array.isArray(data.player.hotbar)) {
           this.player.hotbar = data.player.hotbar;
         }
+        this.player.backpack = Array.isArray(data.player.backpack)
+          ? data.player.backpack
+          : new Array(18).fill(null);
         // Unstick if a previous save had player inside a solid block
         if (!this.canStandAt(this.player.x, this.player.y, this.player.z)) {
           this.player.y = this.world.getGroundHeight(Math.floor(this.player.x), Math.floor(this.player.z));
@@ -982,14 +1026,21 @@ export class VoxelEngine {
   teleportTo(tx: number, tz: number): void {
     const x = Math.round(tx);
     const z = Math.round(tz);
-    const groundY = this.world.getGroundHeight(x, z);
+    // Land on the true highest block of the column (bridge deck, rooftop, water surface) instead of the sea floor!
+    const topY = this.world.getTopY(x, z);
     this.player.x = x + 0.5;
     this.player.z = z + 0.5;
-    this.player.y = groundY + (this.player.flying ? 1 : 0);
+    this.player.y = topY + 1 + (this.player.flying ? 2 : 0);
     this.player.vy = 0;
+    this.camBurst();
     soundEngine.playCraft();
     this.onToast?.(`TELEPORTED TO X:${x} Z:${z}`);
     this.onHudUpdate?.();
+  }
+
+  /** Mesh a big batch of nearby chunks over the next frames so the destination never looks empty */
+  private camBurst(): void {
+    this.renderer.burstFrames = 30;
   }
 
   async spawnInCity(query: string, onProgress?: (msg: string) => void): Promise<VoxelCityMap> {
@@ -1008,6 +1059,7 @@ export class VoxelEngine {
     this.player.y = groundY + (this.player.flying ? 6 : 0);
     this.player.yaw = city.spawn.yaw;
     this.player.pitch = -0.06;
+    this.camBurst();
     this.player.vy = 0;
     this.dayTime = 0.22;
     this.onToast?.(`WELCOME TO ${city.name.toUpperCase()}`);

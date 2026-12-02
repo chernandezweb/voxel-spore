@@ -190,6 +190,7 @@ export class VoxelRenderer3D {
   private dynBuf: WebGLBuffer;
   private lineBuf: WebGLBuffer;
   private meshes = new Map<string, ChunkMesh>();
+  burstFrames = 0;
   private minimapCanvas = document.createElement('canvas');
   private minimapCtx = this.minimapCanvas.getContext('2d')!;
   private lastMiniX = 1e9;
@@ -533,7 +534,8 @@ export class VoxelRenderer3D {
 
     if (pendingBuild.length > 0) {
       pendingBuild.sort((a, b) => a.dist2 - b.dist2);
-      const budget = Math.min(2, pendingBuild.length);
+      const budget = Math.min(this.burstFrames > 0 ? 10 : 2, pendingBuild.length);
+      if (this.burstFrames > 0) this.burstFrames--;
       for (let i = 0; i < budget; i++) {
         const item = pendingBuild[i];
         this.evictChunk(item.key);

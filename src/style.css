@@ -546,7 +546,8 @@ html, body {
    BIG INTERACTIVE WORLD MAP MODAL [M]
    ========================================================================== */
 .map-card {
-  max-width: 500px;
+  max-width: min(94vw, 860px);
+  width: min(94vw, 860px);
 }
 
 .map-canvas-wrap {
@@ -558,8 +559,8 @@ html, body {
 }
 
 #big-map-canvas {
-  width: min(420px, 82vw, 62vh);
-  height: min(420px, 82vw, 62vh);
+  width: min(760px, 88vw, 66vh);
+  height: min(760px, 88vw, 66vh);
   image-rendering: pixelated;
   image-rendering: crisp-edges;
   cursor: crosshair;
@@ -599,8 +600,31 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: 60vh;
+  max-height: 34vh;
   overflow-y: auto;
+}
+
+.bag-label {
+  font-family: var(--font-display);
+  font-size: 10px;
+  color: var(--cyan);
+  letter-spacing: 0.8px;
+  margin-bottom: 6px;
+}
+
+.backpack-grid {
+  display: grid;
+  grid-template-columns: repeat(9, 1fr);
+  gap: 4px;
+  background: #0a0f1c;
+  border: 2px solid var(--border-dim);
+  padding: 6px;
+}
+
+.backpack-grid .hotbar-slot {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
 }
 
 .craft-row {

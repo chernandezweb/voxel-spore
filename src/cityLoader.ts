@@ -36,6 +36,7 @@ export interface VoxelCityMap {
 }
 
 export const CITY_SEA_Y = 5;
+const CITY_DATA_VERSION = '4';
 
 interface RawCityV2 {
   v: number;
@@ -73,7 +74,8 @@ export async function loadVoxelCity(
     ) || CITY_PRESETS[0];
 
   onProgress?.(`LOADING ${preset.name.toUpperCase()}...`);
-  const resp = await fetch(`./cities/${preset.id}.json`);
+  // Cache-bust so browsers never serve stale older city bakes
+  const resp = await fetch(`./cities/${preset.id}.json?v=${CITY_DATA_VERSION}`, { cache: 'no-cache' });
   if (!resp.ok) throw new Error(`Failed to load ${preset.name} map`);
   const raw = (await resp.json()) as RawCityV2;
 

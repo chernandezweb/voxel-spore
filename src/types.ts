@@ -230,6 +230,7 @@ export interface PlayerState {
   swingPhase: number;
   selectedSlot: number;
   hotbar: (InvSlot | null)[];
+  backpack: (InvSlot | null)[];
   creative: boolean;
 }
 

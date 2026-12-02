@@ -95,6 +95,26 @@ function renderHotbar() {
 
 function renderCraftMenu() {
   const atlas = getVoxelAtlas3D();
+  const bagEl = document.getElementById('backpack-slots')!;
+  bagEl.innerHTML = '';
+  engine.player.backpack.forEach((slot, idx) => {
+    const div = document.createElement('div');
+    div.className = 'hotbar-slot';
+    if (slot && slot.count > 0) {
+      const img = document.createElement('img');
+      img.src = atlas.blockIcons[slot.block];
+      img.alt = BLOCK_DEFS[slot.block].name;
+      div.title = BLOCK_DEFS[slot.block].name;
+      div.appendChild(img);
+      const cnt = document.createElement('span');
+      cnt.className = 'slot-count';
+      cnt.textContent = String(slot.count);
+      div.appendChild(cnt);
+    }
+    div.addEventListener('click', () => engine.swapBackpackWithHotbar(idx));
+    bagEl.appendChild(div);
+  });
+
   craftList.innerHTML = '';
   for (const r of CRAFT_RECIPES) {
     const row = document.createElement('div');
@@ -260,7 +280,7 @@ function renderBigMap() {
     mapCenterX = 0;
     mapCenterZ = 0;
     mapRadius = city.half; // 256 -> full 512x512 real-world GPS map!
-    mapTitle.textContent = `${city.name.toUpperCase()} — 2.0 KM SATELLITE VOXEL MAP (CLICK TO TELEPORT)`;
+    mapTitle.textContent = `${city.name.toUpperCase()} MAP — CLICK ANYWHERE TO TELEPORT`;
   } else {
     mapCenterX = Math.floor(engine.player.x);
     mapCenterZ = Math.floor(engine.player.z);
@@ -452,8 +472,13 @@ bigMapCanvas.addEventListener('pointermove', ev => {
 bigMapCanvas.addEventListener('pointerdown', ev => {
   if (!mapOpen) return;
   ev.stopPropagation();
-  const { wx, wz } = mapEventToWorld(ev);
-  engine.teleportTo(wx, wz);
+  ev.preventDefault();
+  try {
+    const { wx, wz } = mapEventToWorld(ev);
+    engine.teleportTo(wx, wz);
+  } catch (err) {
+    showToast('TELEPORT FAILED: ' + (err instanceof Error ? err.message : 'unknown'));
+  }
   toggleBigMap(false);
 });
 
