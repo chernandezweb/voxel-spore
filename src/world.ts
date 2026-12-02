@@ -1,11 +1,11 @@
 // VOXEL-SPORE 3D // Chunked 3D Voxel World (16x16x24) + Fast 3D DDA Raycasting
 // Flat Uint8Array storage (6 KB/chunk), dirty-mesh tracking, & delta-only persistence.
 import { BLOCK_DEFS, BlockId } from './types';
-import { CITY_GROUND_Y, VoxelCityMap } from './cityLoader';
+import { CITY_SEA_Y, VoxelCityMap } from './cityLoader';
 import { buildCityLandmarks, CityLandmarkData } from './cityLandmarks';
 
 export const CHUNK_SIZE = 16;
-export const WORLD_H = 56; // y = 0 (bedrock) .. 55 (skyscrapers & build cap!)
+export const WORLD_H = 88; // y = 0 (bedrock) .. 87 (Mount Royal + skyscrapers + Eiffel Tower!)
 export const SEA_LEVEL = 5;
 
 export interface Chunk {
@@ -81,7 +81,7 @@ export class VoxelWorld {
 
   setCityMap(city: VoxelCityMap | null): void {
     this.city = city;
-    this.landmarks = city ? buildCityLandmarks(city.id) : null;
+    this.landmarks = city ? buildCityLandmarks(city) : null;
     this.chunks.clear();
     this.edits.clear();
   }
@@ -258,105 +258,132 @@ export class VoxelWorld {
   ): Chunk {
     const baseX = cx * CHUNK_SIZE;
     const baseZ = cz * CHUNK_SIZE;
-    const R = city.radiusBlocks;
+    const half = city.half;
     const size = city.size;
 
     for (let lz = 0; lz < CHUNK_SIZE; lz++) {
       const wz = baseZ + lz;
-      const gz = wz + R;
+      const gz = wz + half;
       for (let lx = 0; lx < CHUNK_SIZE; lx++) {
         const wx = baseX + lx;
-        const gx = wx + R;
+        const gx = wx + half;
 
         blocks[this.blockIndex(lx, 0, lz)] = BlockId.BEDROCK;
-        for (let y = 1; y < CITY_GROUND_Y; y++) {
-          blocks[this.blockIndex(lx, y, lz)] = y < 4 ? BlockId.STONE : BlockId.DIRT;
-        }
 
         const inCity = gx >= 0 && gx < size && gz >= 0 && gz < size;
         if (!inCity) {
-          blocks[this.blockIndex(lx, CITY_GROUND_Y, lz)] = BlockId.GRASS;
-          heightMap[lz * CHUNK_SIZE + lx] = CITY_GROUND_Y;
+          for (let y = 1; y < CITY_SEA_Y; y++) blocks[this.blockIndex(lx, y, lz)] = BlockId.STONE;
+          blocks[this.blockIndex(lx, CITY_SEA_Y, lz)] = BlockId.WATER;
+          heightMap[lz * CHUNK_SIZE + lx] = CITY_SEA_Y;
           continue;
         }
 
         const idx = gz * size + gx;
-        const surf = city.ground[idx] as BlockId;
-        blocks[this.blockIndex(lx, CITY_GROUND_Y, lz)] = surf;
+        const gy = Math.max(2, Math.min(WORLD_H - 6, city.terrainY[idx]));
+        const surf = city.surface[idx] as BlockId;
 
-        let topY = CITY_GROUND_Y;
+        // Fill real 3D DEM topography foundation up to gy!
+        for (let y = 1; y < gy; y++) {
+          blocks[this.blockIndex(lx, y, lz)] = y < gy - 2 ? BlockId.STONE : surf === BlockId.WATER ? BlockId.SAND : BlockId.DIRT;
+        }
+        blocks[this.blockIndex(lx, gy, lz)] = surf;
+        let topY = gy;
 
-        // Check if this column is reserved for a sculpted 3D landmark/waterfront
-        let inClearZone = false;
+        // Check if reserved for a fine sculpted 3D landmark (Eiffel lattice, Clock Tower, Ferris Wheel, Biosphere)
+        let inClearBox = false;
         if (this.landmarks) {
-          for (const [x0, z0, x1, z1] of this.landmarks.clearZones) {
+          for (const [x0, z0, x1, z1] of this.landmarks.clearBoxes) {
             if (wx >= x0 && wx <= x1 && wz >= z0 && wz <= z1) {
-              inClearZone = true;
+              inClearBox = true;
               break;
             }
           }
         }
 
-        const bh = inClearZone ? 0 : city.bldgHeight[idx];
+        const maxH = inClearBox ? 0 : city.bldgMaxH[idx];
+        const minH = city.bldgMinH[idx];
+        const style = city.bldgStyle[idx];
 
-        if (bh > 0) {
-          const isHistoricCity = city.id === 'old-montreal' || city.id === 'paris';
-          const cappedBh = isHistoricCity ? Math.min(11, bh) : bh;
-          const roofY = Math.min(WORLD_H - 2, CITY_GROUND_Y + cappedBh);
-          const style = city.bldgStyle[idx];
-          const isEdge = city.bldgEdge[idx] === 1;
+        if (maxH > 0 && style === 4) {
+          // REAL GPS BRIDGE OVER WATER (Jacques Cartier Bridge, Concorde, Victoria, Seine Bridges!)
+          const deckY = Math.min(WORLD_H - 12, gy + minH);
+          blocks[this.blockIndex(lx, deckY, lz)] = BlockId.STONE;
+          topY = deckY;
 
-          // City-accurate architectural palettes!
-          let wallBlock: BlockId;
-          if (city.id === 'paris') {
-            wallBlock = style % 2 === 0 ? BlockId.SAND : BlockId.COBBLE;
-          } else if (city.id === 'old-montreal') {
-            wallBlock = style === 0 ? BlockId.COBBLE : style === 1 ? BlockId.SAND : BlockId.PLANKS;
-          } else if (city.id === 'tokyo') {
-            wallBlock = style === 3 ? BlockId.CYBER_WALL : style === 1 ? BlockId.STONE : BlockId.COBBLE;
-          } else {
-            wallBlock =
-              style === 3
-                ? BlockId.CYBER_WALL
-                : style === 2
-                ? BlockId.SAND
-                : style === 1
-                ? BlockId.COBBLE
-                : BlockId.STONE;
+          // Stone bridge piers dropping into the river every 14 blocks!
+          if ((Math.abs(wx) % 14 <= 1) && (Math.abs(wz) % 14 <= 1)) {
+            for (let y = gy; y < deckY; y++) {
+              blocks[this.blockIndex(lx, y, lz)] = BlockId.COBBLE;
+            }
           }
 
-          if (isEdge) {
-            for (let y = CITY_GROUND_Y + 1; y < roofY; y++) {
-              const fy = y - CITY_GROUND_Y;
+          // Overhead steel truss arches & illuminated Cyber-Spore LED lights on bridge edges!
+          const isBridgeEdge =
+            (gx > 0 && city.bldgStyle[idx - 1] !== 4) ||
+            (gx < size - 1 && city.bldgStyle[idx + 1] !== 4) ||
+            (gz > 0 && city.bldgStyle[idx - size] !== 4) ||
+            (gz < size - 1 && city.bldgStyle[idx + size] !== 4);
+
+          if (isBridgeEdge) {
+            blocks[this.blockIndex(lx, deckY + 1, lz)] = BlockId.CYBER_WALL;
+            const spanPhase = ((wx + wz) % 24 + 24) % 24;
+            const archLift = Math.round(Math.sin((spanPhase / 24) * Math.PI) * 7);
+            if (archLift >= 2 && deckY + 1 + archLift < WORLD_H) {
+              const ay = deckY + 1 + archLift;
+              blocks[this.blockIndex(lx, ay, lz)] = spanPhase % 4 === 0 ? BlockId.CRYSTAL_ORE : BlockId.CYBER_WALL;
+              if (spanPhase % 4 === 0) {
+                for (let y = deckY + 2; y < ay; y++) {
+                  blocks[this.blockIndex(lx, y, lz)] = BlockId.STONE;
+                }
+              }
+              topY = ay;
+            }
+          }
+        } else if (maxH > 0) {
+          // REAL 3D BUILDING / SKYSCRAPER EXTRUSION!
+          const startY = Math.min(WORLD_H - 3, gy + Math.max(1, minH));
+          const roofY = Math.min(WORLD_H - 2, gy + maxH);
+          const isEdge = city.bldgEdge[idx] === 1;
+
+          const wallBlock =
+            style === 3
+              ? BlockId.CYBER_WALL
+              : style === 2
+              ? BlockId.SAND
+              : style === 1
+              ? BlockId.COBBLE
+              : BlockId.STONE;
+
+          if (isEdge || minH > 0) {
+            for (let y = startY; y < roofY; y++) {
+              const fy = y - gy;
               const isWindow =
                 fy >= 2 &&
                 fy % 2 === 0 &&
-                (style === 3 && !isHistoricCity ? (wx + wz) % 2 === 0 : (wx + wz) % 3 === 0);
+                (style === 3 ? (wx + wz) % 2 === 0 : (wx + wz) % 3 === 0);
               blocks[this.blockIndex(lx, y, lz)] = isWindow ? BlockId.GLASS : wallBlock;
             }
           }
-          blocks[this.blockIndex(lx, roofY, lz)] = isHistoricCity ? BlockId.STONE : style === 3 ? BlockId.CYBER_WALL : BlockId.STONE;
-          topY = roofY;
+          blocks[this.blockIndex(lx, roofY, lz)] = style === 3 ? BlockId.CYBER_WALL : BlockId.STONE;
+          topY = Math.max(topY, roofY);
 
-          if (!isHistoricCity && style === 3 && isEdge && cappedBh >= 16 && wx % 7 === 0 && wz % 7 === 0 && roofY + 1 < WORLD_H) {
+          if (style === 3 && isEdge && maxH >= 22 && wx % 9 === 0 && wz % 9 === 0 && roofY + 1 < WORLD_H) {
             blocks[this.blockIndex(lx, roofY + 1, lz)] = BlockId.CRYSTAL_ORE;
             topY = roofY + 1;
           }
-        } else if (!inClearZone && city.streetLight[idx] === 1 && surf !== BlockId.WATER) {
-          blocks[this.blockIndex(lx, CITY_GROUND_Y + 1, lz)] = BlockId.STONE;
-          blocks[this.blockIndex(lx, CITY_GROUND_Y + 2, lz)] = BlockId.TORCH;
-          topY = CITY_GROUND_Y + 2;
-        } else if (!inClearZone && surf === BlockId.GRASS && lx >= 2 && lx < CHUNK_SIZE - 2 && lz >= 2 && lz < CHUNK_SIZE - 2) {
+        } else if (!inClearBox && surf === BlockId.GRASS && lx >= 2 && lx < CHUNK_SIZE - 2 && lz >= 2 && lz < CHUNK_SIZE - 2) {
+          // Real park & Mount Royal forest trees!
           const r = hash2D(wx, wz, this.seed + 303);
-          if (r > 0.968) {
-            for (let ty = 1; ty <= 3; ty++) blocks[this.blockIndex(lx, CITY_GROUND_Y + ty, lz)] = BlockId.WOOD;
+          const treeChance = gy > CITY_SEA_Y + 6 ? 0.93 : 0.968; // denser forest on Mount Royal!
+          if (r > treeChance && gy + 5 < WORLD_H) {
+            for (let ty = 1; ty <= 3; ty++) blocks[this.blockIndex(lx, gy + ty, lz)] = BlockId.WOOD;
             for (let dz = -1; dz <= 1; dz++) {
               for (let dx = -1; dx <= 1; dx++) {
-                blocks[this.blockIndex(lx + dx, CITY_GROUND_Y + 4, lz + dz)] = BlockId.LEAVES;
+                blocks[this.blockIndex(lx + dx, gy + 4, lz + dz)] = BlockId.LEAVES;
               }
             }
-            blocks[this.blockIndex(lx, CITY_GROUND_Y + 5, lz)] = BlockId.LEAVES;
-            topY = CITY_GROUND_Y + 5;
+            blocks[this.blockIndex(lx, gy + 5, lz)] = BlockId.LEAVES;
+            topY = gy + 5;
           }
         }
 
@@ -364,7 +391,7 @@ export class VoxelWorld {
       }
     }
 
-    // Stamp sculpted 3D landmarks (Jacques Cartier Bridge, boats, Clock Tower, Ferris wheel, Eiffel Tower, Mount Royal!)
+    // Stamp GPS-exact 3D landmark details (boats in water basins, Eiffel lattice, Clock Tower, Ferris Wheel, Mount Royal Cross, Biosphere)
     const stamp = this.landmarks?.byChunk.get(this.chunkKey(cx, cz));
     if (stamp) {
       for (let i = 0; i < stamp.length; i += 4) {
@@ -372,11 +399,11 @@ export class VoxelWorld {
         const y = stamp[i + 1];
         const lz = stamp[i + 2];
         const b = stamp[i + 3];
-        blocks[this.blockIndex(lx, y, lz)] = b;
+        if (y > 0 && y < WORLD_H) blocks[this.blockIndex(lx, y, lz)] = b;
       }
     }
 
-    // Apply any player edits & refresh column heightMap
+    // Apply player edits & refresh column heightMap
     for (let lz = 0; lz < CHUNK_SIZE; lz++) {
       const wz = baseZ + lz;
       for (let lx = 0; lx < CHUNK_SIZE; lx++) {

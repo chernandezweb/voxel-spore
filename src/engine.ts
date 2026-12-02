@@ -13,7 +13,7 @@ import {
 import { RaycastHit, VoxelWorld, WORLD_H } from './world';
 import { VoxelRenderer3D } from './renderer3d';
 import { soundEngine } from './audio';
-import { CITY_GROUND_Y, loadVoxelCity, VoxelCityMap } from './cityLoader';
+import { loadVoxelCity, VoxelCityMap } from './cityLoader';
 
 const SAVE_KEY = 'voxel_spore_3d_save_v1';
 
@@ -263,7 +263,7 @@ export class VoxelEngine {
     this.pruneTimer -= dt;
     if (this.pruneTimer <= 0) {
       this.pruneTimer = 4;
-      this.world.pruneFarChunks(this.player.x, this.player.z, 7, key => this.renderer.evictChunk(key));
+      this.world.pruneFarChunks(this.player.x, this.player.z, 9, key => this.renderer.evictChunk(key));
     }
 
     this.saveTimer -= dt;
@@ -999,19 +999,15 @@ export class VoxelEngine {
     this.mobs = [];
     this.drops = [];
     this.particles = [];
-    const customSpawn = this.world.landmarks?.spawn;
-    if (customSpawn) {
-      this.player.x = customSpawn.x;
-      this.player.y = customSpawn.y;
-      this.player.z = customSpawn.z;
-      this.player.yaw = customSpawn.yaw;
-      this.player.pitch = customSpawn.pitch;
-    } else {
-      this.player.x = city.spawnX + 0.5;
-      this.player.z = city.spawnZ + 0.5;
-      this.player.y = CITY_GROUND_Y + 1;
-      this.player.pitch = -0.05;
-    }
+    const sx = city.spawn.x;
+    const sz = city.spawn.z;
+    const groundY = this.world.getGroundHeight(sx, sz);
+    this.player.x = sx + 0.5;
+    this.player.z = sz + 0.5;
+    // Start slightly elevated in Creative Fly so you see the sweeping real skyline right away!
+    this.player.y = groundY + (this.player.flying ? 6 : 0);
+    this.player.yaw = city.spawn.yaw;
+    this.player.pitch = -0.06;
     this.player.vy = 0;
     this.dayTime = 0.22;
     this.onToast?.(`WELCOME TO ${city.name.toUpperCase()}`);

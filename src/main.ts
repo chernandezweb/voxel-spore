@@ -256,93 +256,92 @@ document.getElementById('btn-close-city')!.addEventListener('click', () => {
 
 function renderBigMap() {
   const city = engine.world.city;
-  const landmarks = engine.world.landmarks;
   if (city) {
     mapCenterX = 0;
     mapCenterZ = 0;
-    mapRadius = city.radiusBlocks;
-    mapTitle.textContent = `${city.name.toUpperCase()} MAP — CLICK TO TELEPORT`;
+    mapRadius = city.half; // 256 -> full 512x512 real-world GPS map!
+    mapTitle.textContent = `${city.name.toUpperCase()} — 2.0 KM SATELLITE VOXEL MAP (CLICK TO TELEPORT)`;
   } else {
     mapCenterX = Math.floor(engine.player.x);
     mapCenterZ = Math.floor(engine.player.z);
-    mapRadius = 64;
+    mapRadius = 80;
     mapTitle.textContent = 'WORLD MAP — CLICK TO TELEPORT';
   }
 
-  // Render at 2x resolution so map landmark labels are razor-sharp and readable!
-  const gridSize = mapRadius * 2 + 1;
-  const scale = 2;
-  const cw = gridSize * scale;
-  const ch = gridSize * scale;
+  const cw = city ? city.size : mapRadius * 2 + 1;
+  const ch = cw;
   bigMapCanvas.width = cw;
   bigMapCanvas.height = ch;
   bigMapCtx.imageSmoothingEnabled = false;
-  bigMapCtx.fillStyle = '#090d17';
-  bigMapCtx.fillRect(0, 0, cw, ch);
 
   if (city) {
-    // 1. Base city map (streets, parks, water, surrounding OSM buildings outside clearZones)
-    for (let gz = 0; gz < gridSize; gz++) {
-      const wz = gz - mapRadius;
-      for (let gx = 0; gx < gridSize; gx++) {
-        const wx = gx - mapRadius;
-        const idx = gz * gridSize + gx;
-        let cleared = false;
-        if (landmarks) {
-          for (const [x0, z0, x1, z1] of landmarks.clearZones) {
-            if (wx >= x0 && wx <= x1 && wz >= z0 && wz <= z1) {
-              cleared = true;
-              break;
-            }
-          }
-        }
-        const bh = cleared ? 0 : city.bldgHeight[idx];
-        if (bh > 0) {
-          bigMapCtx.fillStyle = bh >= 20 ? '#38e8ff' : bh >= 12 ? '#5a7db8' : '#8596ad';
-        } else {
-          const g = city.ground[idx] as keyof typeof BLOCK_DEFS;
-          bigMapCtx.fillStyle = BLOCK_DEFS[g]?.minimapColor || '#647085';
-        }
-        bigMapCtx.fillRect(gx * scale, gz * scale, scale, scale);
-      }
-    }
+    // Ultra-fast ImageData cartographic renderer with real DEM topographic hillshading!
+    const img = bigMapCtx.createImageData(cw, ch);
+    const buf = new Uint32Array(img.data.buffer);
+    const size = city.size;
 
-    // 2. Overlay sculpted 3D landmarks (St. Lawrence River, Piers, Boats, Jacques Cartier Bridge, Mount Royal, Eiffel Tower!)
-    if (landmarks) {
-      const topYGrid = new Int16Array(gridSize * gridSize);
-      const topBGrid = new Uint8Array(gridSize * gridSize);
-      for (const [key, arr] of landmarks.byChunk) {
-        const [cxStr, czStr] = key.split(',');
-        const baseX = parseInt(cxStr, 10) * 16;
-        const baseZ = parseInt(czStr, 10) * 16;
-        for (let i = 0; i < arr.length; i += 4) {
-          const wx = baseX + arr[i];
-          const wy = arr[i + 1];
-          const wz = baseZ + arr[i + 2];
-          const b = arr[i + 3];
-          const gx = wx + mapRadius;
-          const gz = wz + mapRadius;
-          if (gx < 0 || gx >= gridSize || gz < 0 || gz >= gridSize) continue;
-          const idx = gz * gridSize + gx;
-          if (b !== 0 && wy >= topYGrid[idx]) {
-            topYGrid[idx] = wy;
-            topBGrid[idx] = b;
-          }
+    const packRGB = (r: number, g: number, b: number, mult = 1): number => {
+      const cr = Math.max(0, Math.min(255, Math.round(r * mult)));
+      const cg = Math.max(0, Math.min(255, Math.round(g * mult)));
+      const cb = Math.max(0, Math.min(255, Math.round(b * mult)));
+      return (255 << 24) | (cb << 16) | (cg << 8) | cr;
+    };
+
+    for (let gz = 0; gz < size; gz++) {
+      const row = gz * size;
+      for (let gx = 0; gx < size; gx++) {
+        const idx = row + gx;
+        const surf = city.surface[idx];
+        const bh = city.bldgMaxH[idx];
+        const bStyle = city.bldgStyle[idx];
+        const ty = city.terrainY[idx];
+
+        // Directional NW topographic hillshade from real AWS DEM!
+        const tyLeft = gx > 0 ? city.terrainY[idx - 1] : ty;
+        const tyUp = gz > 0 ? city.terrainY[idx - size] : ty;
+        const slope = (ty - tyLeft) + (ty - tyUp);
+        const hillShade = 1.0 + Math.max(-0.22, Math.min(0.26, slope * 0.08));
+
+        let col: number;
+        if (bStyle === 4 && bh > 0) {
+          // Bridges (Jacques Cartier, Concorde, Pont d'Iéna) pop in bright golden-amber!
+          col = packRGB(255, 212, 92, 1.0);
+        } else if (bh > 0) {
+          // Real 3D buildings shaded by height + rooftop drop-shadow cue
+          if (bh >= 26) col = packRGB(56, 232, 255, 1.0);        // Tall skyscrapers
+          else if (bh >= 14) col = packRGB(92, 148, 224, 1.0);   // Mid-high towers
+          else if (bStyle === 2) col = packRGB(214, 188, 138, hillShade); // Limestone/Haussmann
+          else col = packRGB(134, 150, 176, hillShade);          // Urban blocks
+        } else if (surf === 5) {
+          // St. Lawrence River / Old Port Basins / Seine
+          const edge =
+            (gx > 0 && city.surface[idx - 1] !== 5) ||
+            (gz > 0 && city.surface[idx - size] !== 5);
+          col = edge ? packRGB(64, 182, 235, 1.0) : packRGB(24, 118, 178, 1.0);
+        } else if (surf === 1) {
+          // Parks & Mount Royal forest (elevated contours slightly richer green!)
+          const elevTint = Math.min(20, (ty - 5) * 0.6);
+          col = packRGB(52 + elevTint, 178 + elevTint * 0.5, 96, hillShade);
+        } else if (surf === 8) {
+          // Wooden Old Port Piers!
+          col = packRGB(198, 148, 88, 1.0);
+        } else if (surf === 4) {
+          // Park paths & beaches
+          col = packRGB(224, 202, 132, hillShade);
+        } else if (surf === 3) {
+          // Real streets, highways & boulevards (crisp dark slate)
+          col = packRGB(42, 52, 72, hillShade);
+        } else {
+          // Urban blocks / plazas
+          col = packRGB(74, 86, 110, hillShade);
         }
-      }
-      for (let gz = 0; gz < gridSize; gz++) {
-        for (let gx = 0; gx < gridSize; gx++) {
-          const idx = gz * gridSize + gx;
-          const b = topBGrid[idx];
-          if (b !== 0) {
-            bigMapCtx.fillStyle = BLOCK_DEFS[b as keyof typeof BLOCK_DEFS]?.minimapColor || '#ffffff';
-            bigMapCtx.fillRect(gx * scale, gz * scale, scale, scale);
-          }
-        }
+        buf[idx] = col;
       }
     }
+    bigMapCtx.putImageData(img, 0, 0);
   } else {
-    // Wide procedural world terrain radar centered on player
+    bigMapCtx.fillStyle = '#090d17';
+    bigMapCtx.fillRect(0, 0, cw, ch);
     for (let dz = -mapRadius; dz <= mapRadius; dz++) {
       for (let dx = -mapRadius; dx <= mapRadius; dx++) {
         const wx = mapCenterX + dx;
@@ -350,45 +349,39 @@ function renderBigMap() {
         const topY = engine.world.getTopY(wx, wz);
         const b = engine.world.getBlock(wx, topY, wz);
         bigMapCtx.fillStyle = BLOCK_DEFS[b].minimapColor;
-        bigMapCtx.fillRect((dx + mapRadius) * scale, (dz + mapRadius) * scale, scale, scale);
+        bigMapCtx.fillRect(dx + mapRadius, dz + mapRadius, 1, 1);
       }
     }
   }
 
-  // Draw nearby mobs
-  for (const m of engine.mobs) {
-    const mx = (Math.round(m.x - mapCenterX) + mapRadius) * scale;
-    const mz = (Math.round(m.z - mapCenterZ) + mapRadius) * scale;
-    if (mx >= 0 && mx < cw && mz >= 0 && mz < ch) {
-      bigMapCtx.fillStyle = m.hostile ? '#ff4466' : '#22e58a';
-      bigMapCtx.fillRect(mx - 2, mz - 2, 4, 4);
-    }
-  }
-
-  // Draw labeled Landmark Pins directly on the map + build 1-click fast-travel bar!
+  // Draw GPS-exact Landmark Pins + 1-click Fast-Travel Chips!
   const landmarkBar = document.getElementById('map-landmark-bar')!;
   landmarkBar.innerHTML = '';
-  if (landmarks && landmarks.pins.length > 0) {
-    bigMapCtx.font = 'bold 10px monospace';
+  const pins = city?.pins || [];
+  if (pins.length > 0) {
+    bigMapCtx.font = 'bold 11px monospace';
     bigMapCtx.textAlign = 'center';
-    for (const pin of landmarks.pins) {
-      const sx = (pin.x - mapCenterX + mapRadius) * scale;
-      const sz = (pin.z - mapCenterZ + mapRadius) * scale;
-      // Pin dot
+    for (const pin of pins) {
+      const sx = pin.x - mapCenterX + mapRadius;
+      const sz = pin.z - mapCenterZ + mapRadius;
+      if (sx < 0 || sx >= cw || sz < 0 || sz >= ch) continue;
+
       bigMapCtx.fillStyle = '#090d17';
-      bigMapCtx.fillRect(sx - 4, sz - 4, 8, 8);
+      bigMapCtx.fillRect(sx - 4, sz - 4, 9, 9);
       bigMapCtx.fillStyle = '#ff4466';
-      bigMapCtx.fillRect(sx - 2, sz - 2, 4, 4);
-      // Label pill
-      const tw = bigMapCtx.measureText(pin.name).width + 8;
-      const lx = Math.max(tw * 0.5 + 2, Math.min(cw - tw * 0.5 - 2, sx));
+      bigMapCtx.fillRect(sx - 2, sz - 2, 5, 5);
+
+      const tw = bigMapCtx.measureText(pin.name).width + 10;
+      const lx = Math.max(tw * 0.5 + 3, Math.min(cw - tw * 0.5 - 3, sx));
       const ly = Math.max(16, sz - 8);
-      bigMapCtx.fillStyle = 'rgba(9, 13, 23, 0.88)';
-      bigMapCtx.fillRect(Math.round(lx - tw * 0.5), ly - 10, Math.round(tw), 13);
+      bigMapCtx.fillStyle = 'rgba(9, 13, 23, 0.90)';
+      bigMapCtx.fillRect(Math.round(lx - tw * 0.5), ly - 11, Math.round(tw), 14);
+      bigMapCtx.strokeStyle = '#465d8a';
+      bigMapCtx.lineWidth = 1;
+      bigMapCtx.strokeRect(Math.round(lx - tw * 0.5), ly - 11, Math.round(tw), 14);
       bigMapCtx.fillStyle = '#eef4ff';
       bigMapCtx.fillText(pin.name, Math.round(lx), ly);
 
-      // 1-click fast-travel chip below the map
       const btn = document.createElement('button');
       btn.className = 'city-chip';
       btn.textContent = pin.name;
@@ -401,11 +394,11 @@ function renderBigMap() {
   }
 
   // Draw player position + look direction arrow
-  const px = (Math.round(engine.player.x - mapCenterX) + mapRadius) * scale;
-  const pz = (Math.round(engine.player.z - mapCenterZ) + mapRadius) * scale;
+  const px = Math.round(engine.player.x - mapCenterX) + mapRadius;
+  const pz = Math.round(engine.player.z - mapCenterZ) + mapRadius;
   if (px >= 0 && px < cw && pz >= 0 && pz < ch) {
-    const lx = Math.round(Math.sin(engine.player.yaw) * 12);
-    const lz = Math.round(-Math.cos(engine.player.yaw) * 12);
+    const lx = Math.round(Math.sin(engine.player.yaw) * 14);
+    const lz = Math.round(-Math.cos(engine.player.yaw) * 14);
     bigMapCtx.strokeStyle = '#38e8ff';
     bigMapCtx.lineWidth = 3;
     bigMapCtx.beginPath();
@@ -441,9 +434,9 @@ function toggleBigMap(force?: boolean) {
 
 function mapEventToWorld(ev: MouseEvent | PointerEvent): { wx: number; wz: number } {
   const rect = bigMapCanvas.getBoundingClientRect();
-  const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
-  const nz = Math.max(0, Math.min(1, (ev.clientY - rect.top) / Math.max(1, rect.height)));
-  const size = mapRadius * 2 + 1;
+  const nx = Math.max(0, Math.min(0.999, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+  const nz = Math.max(0, Math.min(0.999, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+  const size = engine.world.city ? engine.world.city.size : mapRadius * 2 + 1;
   const wx = mapCenterX + Math.floor(nx * size) - mapRadius;
   const wz = mapCenterZ + Math.floor(nz * size) - mapRadius;
   return { wx, wz };
