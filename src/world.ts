@@ -70,6 +70,7 @@ function fbm2D(x: number, z: number, seed: number, octaves = 3): number {
 export class VoxelWorld {
   readonly seed: number;
   chunks = new Map<string, Chunk>();
+  private intChunks = new Map<number, Chunk>();
   private edits = new Map<string, BlockId>();
   city: VoxelCityMap | null = null;
   landmarks: CityLandmarkData | null = null;
@@ -83,6 +84,7 @@ export class VoxelWorld {
     this.city = city;
     this.landmarks = city ? buildCityLandmarks(city) : null;
     this.chunks.clear();
+    this.intChunks.clear();
     this.edits.clear();
   }
 
@@ -90,21 +92,29 @@ export class VoxelWorld {
     return `${cx},${cz}`;
   }
 
+  private intKey(cx: number, cz: number): number {
+    return ((cx + 8192) << 14) ^ (cz + 8192);
+  }
+
   private editKey(tx: number, ty: number, tz: number): string {
     return `${tx},${ty},${tz}`;
   }
 
   blockIndex(lx: number, y: number, lz: number): number {
-    return (y * CHUNK_SIZE + lz) * CHUNK_SIZE + lx;
+    return (y << 8) | (lz << 4) | lx;
+  }
+
+  peekChunk(cx: number, cz: number): Chunk | undefined {
+    return this.intChunks.get(this.intKey(cx, cz));
   }
 
   getChunk(cx: number, cz: number): Chunk {
-    const key = this.chunkKey(cx, cz);
-    let ch = this.chunks.get(key);
+    const ik = this.intKey(cx, cz);
+    let ch = this.intChunks.get(ik);
     if (!ch) {
       ch = this.generateChunk(cx, cz);
-      this.chunks.set(key, ch);
-      // Mark adjacent loaded chunks dirty so chunk-border faces cull cleanly
+      this.intChunks.set(ik, ch);
+      this.chunks.set(this.chunkKey(cx, cz), ch);
       this.markChunkDirty(cx - 1, cz);
       this.markChunkDirty(cx + 1, cz);
       this.markChunkDirty(cx, cz - 1);
@@ -114,7 +124,7 @@ export class VoxelWorld {
   }
 
   markChunkDirty(cx: number, cz: number): void {
-    const ch = this.chunks.get(this.chunkKey(cx, cz));
+    const ch = this.intChunks.get(this.intKey(cx, cz));
     if (ch) ch.meshDirty = true;
   }
 
@@ -429,25 +439,27 @@ export class VoxelWorld {
   getBlock(tx: number, ty: number, tz: number): BlockId {
     if (ty < 0) return BlockId.BEDROCK;
     if (ty >= WORLD_H) return BlockId.AIR;
-    const cx = Math.floor(tx / CHUNK_SIZE);
-    const cz = Math.floor(tz / CHUNK_SIZE);
-    const lx = ((tx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-    const lz = ((tz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const cx = tx >> 4;
+    const cz = tz >> 4;
+    const lx = tx & 15;
+    const lz = tz & 15;
     const ch = this.getChunk(cx, cz);
-    return ch.blocks[this.blockIndex(lx, ty, lz)] as BlockId;
+    return ch.blocks[(ty << 8) | (lz << 4) | lx] as BlockId;
   }
 
-  /** Non-generating fast lookup for meshing borders */
+  /** Zero-allocation non-generating fast lookup */
   peekBlock(tx: number, ty: number, tz: number): BlockId {
     if (ty < 0) return BlockId.BEDROCK;
     if (ty >= WORLD_H) return BlockId.AIR;
-    const cx = Math.floor(tx / CHUNK_SIZE);
-    const cz = Math.floor(tz / CHUNK_SIZE);
-    const ch = this.chunks.get(this.chunkKey(cx, cz));
+    const ch = this.intChunks.get(this.intKey(tx >> 4, tz >> 4));
     if (!ch) return BlockId.AIR;
-    const lx = ((tx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-    const lz = ((tz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-    return ch.blocks[this.blockIndex(lx, ty, lz)] as BlockId;
+    return ch.blocks[(ty << 8) | ((tz & 15) << 4) | (tx & 15)] as BlockId;
+  }
+
+  peekTopY(tx: number, tz: number): number {
+    const ch = this.intChunks.get(this.intKey(tx >> 4, tz >> 4));
+    if (!ch) return 0;
+    return ch.heightMap[((tz & 15) << 4) | (tx & 15)];
   }
 
   setBlock(tx: number, ty: number, tz: number, block: BlockId, recordEdit = true): void {
@@ -482,11 +494,8 @@ export class VoxelWorld {
   }
 
   getTopY(tx: number, tz: number): number {
-    const cx = Math.floor(tx / CHUNK_SIZE);
-    const cz = Math.floor(tz / CHUNK_SIZE);
-    const lx = ((tx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-    const lz = ((tz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-    return this.getChunk(cx, cz).heightMap[lz * CHUNK_SIZE + lx];
+    const ch = this.getChunk(tx >> 4, tz >> 4);
+    return ch.heightMap[((tz & 15) << 4) | (tx & 15)];
   }
 
   getGroundHeight(tx: number, tz: number): number {
@@ -571,12 +580,13 @@ export class VoxelWorld {
     return null;
   }
 
-  pruneFarChunks(centerX: number, centerZ: number, keepRadius = 5, onEvict?: (key: string) => void): void {
-    const pcx = Math.floor(centerX / CHUNK_SIZE);
-    const pcz = Math.floor(centerZ / CHUNK_SIZE);
+  pruneFarChunks(centerX: number, centerZ: number, keepRadius = 7, onEvict?: (key: string) => void): void {
+    const pcx = Math.floor(centerX) >> 4;
+    const pcz = Math.floor(centerZ) >> 4;
     for (const [key, ch] of this.chunks) {
       if (Math.abs(ch.cx - pcx) > keepRadius || Math.abs(ch.cz - pcz) > keepRadius) {
         this.chunks.delete(key);
+        this.intChunks.delete(this.intKey(ch.cx, ch.cz));
         onEvict?.(key);
       }
     }
@@ -589,6 +599,7 @@ export class VoxelWorld {
   loadEdits(entries: [string, number][]): void {
     this.edits.clear();
     this.chunks.clear();
+    this.intChunks.clear();
     for (const [k, v] of entries) {
       this.edits.set(k, v as BlockId);
     }

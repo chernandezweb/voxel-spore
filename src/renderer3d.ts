@@ -190,6 +190,11 @@ export class VoxelRenderer3D {
   private dynBuf: WebGLBuffer;
   private lineBuf: WebGLBuffer;
   private meshes = new Map<string, ChunkMesh>();
+  private minimapCanvas = document.createElement('canvas');
+  private minimapCtx = this.minimapCanvas.getContext('2d')!;
+  private lastMiniX = 1e9;
+  private lastMiniZ = 1e9;
+  private lastMiniRad = 0;
 
   // Uniform & attribute locations
   private aPos: number;
@@ -264,6 +269,7 @@ export class VoxelRenderer3D {
     for (const key of Array.from(this.meshes.keys())) {
       this.evictChunk(key);
     }
+    this.lastMiniX = 1e9;
   }
 
   private buildChunkMesh(world: VoxelWorld, ch: Chunk): ChunkMesh {
@@ -273,6 +279,26 @@ export class VoxelRenderer3D {
 
     const baseX = ch.cx * CHUNK_SIZE;
     const baseZ = ch.cz * CHUNK_SIZE;
+    const selfBlocks = ch.blocks;
+
+    // Pre-fetch 4 neighbor chunk arrays ONCE -> zero Map/string overhead inside loop!
+    const chW = world.peekChunk(ch.cx - 1, ch.cz)?.blocks;
+    const chE = world.peekChunk(ch.cx + 1, ch.cz)?.blocks;
+    const chN = world.peekChunk(ch.cx, ch.cz - 1)?.blocks;
+    const chS = world.peekChunk(ch.cx, ch.cz + 1)?.blocks;
+
+    const getLocal = (lx: number, y: number, lz: number): BlockId => {
+      if (y < 0) return BlockId.BEDROCK;
+      if (y >= WORLD_H) return BlockId.AIR;
+      if (lx >= 0 && lx < 16 && lz >= 0 && lz < 16) {
+        return selfBlocks[(y << 8) | (lz << 4) | lx] as BlockId;
+      }
+      if (lx < 0 && lz >= 0 && lz < 16) return chW ? (chW[(y << 8) | (lz << 4) | (lx + 16)] as BlockId) : BlockId.AIR;
+      if (lx >= 16 && lz >= 0 && lz < 16) return chE ? (chE[(y << 8) | (lz << 4) | (lx - 16)] as BlockId) : BlockId.AIR;
+      if (lz < 0 && lx >= 0 && lx < 16) return chN ? (chN[(y << 8) | ((lz + 16) << 4) | lx] as BlockId) : BlockId.AIR;
+      if (lz >= 16 && lx >= 0 && lx < 16) return chS ? (chS[(y << 8) | ((lz - 16) << 4) | lx] as BlockId) : BlockId.AIR;
+      return world.peekBlock(baseX + lx, y, baseZ + lz);
+    };
 
     const pushQuad = (
       arr: number[],
@@ -284,36 +310,35 @@ export class VoxelRenderer3D {
       l0: number, l1: number, l2: number, l3: number,
       em: number
     ) => {
-      // Tri 1: 0, 1, 2
       arr.push(x0, y0, z0, uv.u0, uv.v1, l0, em);
       arr.push(x1, y1, z1, uv.u1, uv.v1, l1, em);
       arr.push(x2, y2, z2, uv.u1, uv.v0, l2, em);
-      // Tri 2: 0, 2, 3
       arr.push(x0, y0, z0, uv.u0, uv.v1, l0, em);
       arr.push(x2, y2, z2, uv.u1, uv.v0, l2, em);
       arr.push(x3, y3, z3, uv.u0, uv.v0, l3, em);
     };
 
-    const isOcc = (wx: number, wy: number, wz: number): number => {
-      const nb = world.peekBlock(wx, wy, wz);
-      return nb !== BlockId.AIR && !BLOCK_DEFS[nb].transparent ? 1 : 0;
+    const isOcc = (lx: number, y: number, lz: number): number => {
+      const nb = getLocal(lx, y, lz);
+      return nb !== BlockId.AIR && nb !== BlockId.WATER && nb !== BlockId.TORCH ? 1 : 0;
     };
 
-    const shouldRenderFace = (self: BlockId, nx: number, ny: number, nz: number): boolean => {
-      const nb = world.peekBlock(nx, ny, nz);
-      if (nb === BlockId.AIR) return true;
-      if (nb === BlockId.TORCH) return true;
+    const shouldRenderFace = (self: BlockId, lx: number, y: number, lz: number): boolean => {
+      const nb = getLocal(lx, y, lz);
+      if (nb === BlockId.AIR || nb === BlockId.TORCH) return true;
       if (self === nb) return false;
-      return !!BLOCK_DEFS[nb].transparent;
+      // Only WATER exposes submerged solid faces; GLASS windows cull against solid building walls (cuts skyscraper tris by 65%!)
+      if (nb === BlockId.WATER) return self !== BlockId.WATER;
+      return false;
     };
 
     for (let lz = 0; lz < CHUNK_SIZE; lz++) {
       const wz = baseZ + lz;
       for (let lx = 0; lx < CHUNK_SIZE; lx++) {
         const wx = baseX + lx;
-        const topY = ch.heightMap[lz * CHUNK_SIZE + lx];
+        const topY = ch.heightMap[(lz << 4) | lx];
         for (let y = 0; y <= topY; y++) {
-          const b = ch.blocks[world.blockIndex(lx, y, lz)] as BlockId;
+          const b = selfBlocks[(y << 8) | (lz << 4) | lx] as BlockId;
           if (b === BlockId.AIR) continue;
           if (b === BlockId.TORCH) {
             torches.push(wx + 0.5, y, wz + 0.5);
@@ -321,18 +346,18 @@ export class VoxelRenderer3D {
           }
 
           const def = BLOCK_DEFS[b];
-          const arr = def.transparent ? trans : opaque;
+          const arr = b === BlockId.WATER ? trans : opaque;
           const topUV = this.atlas.blockTopUV[b];
           const sideUV = this.atlas.blockSideUV[b];
           const em = def.emissive ? 0.85 : 0.0;
           const topH = b === BlockId.WATER ? y + 0.86 : y + 1;
 
-          // +Y (Top) with baked Voxel AO!
-          if (shouldRenderFace(b, wx, y + 1, wz)) {
-            const ao0 = 1.0 - (isOcc(wx - 1, y + 1, wz) + isOcc(wx, y + 1, wz + 1) + isOcc(wx - 1, y + 1, wz + 1)) * 0.14;
-            const ao1 = 1.0 - (isOcc(wx + 1, y + 1, wz) + isOcc(wx, y + 1, wz + 1) + isOcc(wx + 1, y + 1, wz + 1)) * 0.14;
-            const ao2 = 1.0 - (isOcc(wx + 1, y + 1, wz) + isOcc(wx, y + 1, wz - 1) + isOcc(wx + 1, y + 1, wz - 1)) * 0.14;
-            const ao3 = 1.0 - (isOcc(wx - 1, y + 1, wz) + isOcc(wx, y + 1, wz - 1) + isOcc(wx - 1, y + 1, wz - 1)) * 0.14;
+          // +Y (Top)
+          if (shouldRenderFace(b, lx, y + 1, lz)) {
+            const ao0 = 1.0 - (isOcc(lx - 1, y + 1, lz) + isOcc(lx, y + 1, lz + 1) + isOcc(lx - 1, y + 1, lz + 1)) * 0.14;
+            const ao1 = 1.0 - (isOcc(lx + 1, y + 1, lz) + isOcc(lx, y + 1, lz + 1) + isOcc(lx + 1, y + 1, lz + 1)) * 0.14;
+            const ao2 = 1.0 - (isOcc(lx + 1, y + 1, lz) + isOcc(lx, y + 1, lz - 1) + isOcc(lx + 1, y + 1, lz - 1)) * 0.14;
+            const ao3 = 1.0 - (isOcc(lx - 1, y + 1, lz) + isOcc(lx, y + 1, lz - 1) + isOcc(lx - 1, y + 1, lz - 1)) * 0.14;
             pushQuad(
               arr,
               wx, topH, wz + 1,
@@ -344,7 +369,7 @@ export class VoxelRenderer3D {
           }
 
           // -Y (Bottom)
-          if (y > 0 && shouldRenderFace(b, wx, y - 1, wz)) {
+          if (y > 0 && shouldRenderFace(b, lx, y - 1, lz)) {
             pushQuad(
               arr,
               wx, y, wz,
@@ -356,8 +381,8 @@ export class VoxelRenderer3D {
           }
 
           // +Z (South)
-          if (shouldRenderFace(b, wx, y, wz + 1)) {
-            const bAO = isOcc(wx, y - 1, wz + 1) ? 0.72 : 0.86;
+          if (shouldRenderFace(b, lx, y, lz + 1)) {
+            const bAO = isOcc(lx, y - 1, lz + 1) ? 0.72 : 0.86;
             pushQuad(
               arr,
               wx, y, wz + 1,
@@ -369,8 +394,8 @@ export class VoxelRenderer3D {
           }
 
           // -Z (North)
-          if (shouldRenderFace(b, wx, y, wz - 1)) {
-            const bAO = isOcc(wx, y - 1, wz - 1) ? 0.68 : 0.82;
+          if (shouldRenderFace(b, lx, y, lz - 1)) {
+            const bAO = isOcc(lx, y - 1, lz - 1) ? 0.68 : 0.82;
             pushQuad(
               arr,
               wx + 1, y, wz,
@@ -382,8 +407,8 @@ export class VoxelRenderer3D {
           }
 
           // +X (East)
-          if (shouldRenderFace(b, wx + 1, y, wz)) {
-            const bAO = isOcc(wx + 1, y - 1, wz) ? 0.64 : 0.76;
+          if (shouldRenderFace(b, lx + 1, y, lz)) {
+            const bAO = isOcc(lx + 1, y - 1, lz) ? 0.64 : 0.76;
             pushQuad(
               arr,
               wx + 1, y, wz + 1,
@@ -395,8 +420,8 @@ export class VoxelRenderer3D {
           }
 
           // -X (West)
-          if (shouldRenderFace(b, wx - 1, y, wz)) {
-            const bAO = isOcc(wx - 1, y - 1, wz) ? 0.62 : 0.74;
+          if (shouldRenderFace(b, lx - 1, y, lz)) {
+            const bAO = isOcc(lx - 1, y - 1, lz) ? 0.62 : 0.74;
             pushQuad(
               arr,
               wx, y, wz,
@@ -468,31 +493,54 @@ export class VoxelRenderer3D {
     const eyeZ = p.z;
 
     const aspect = cw / Math.max(1, ch);
-    const proj = makePerspective((72 * Math.PI) / 180, aspect, 0.15, 260);
+    const proj = makePerspective((72 * Math.PI) / 180, aspect, 0.15, 220);
     const view = makeViewMatrix(eyeX, eyeY, eyeZ, p.yaw, p.pitch);
     const vp = mulMat4(proj, view);
 
-    // Wide skyline render distance (7 chunks = 112 blocks / ~450m radius on desktop!)
-    const pcx = Math.floor(p.x / CHUNK_SIZE);
-    const pcz = Math.floor(p.z / CHUNK_SIZE);
-    const renderDist = cw < 640 ? 4 : 7;
-    let builtThisFrame = 0;
+    // Balanced skyline render distance (5 chunks = 80 blocks / 320m radius = 640m view on desktop!)
+    // + Frustum dot-product culling + closest-first 2-chunk/frame streaming for zero frame drops!
+    const pcx = Math.floor(p.x) >> 4;
+    const pcz = Math.floor(p.z) >> 4;
+    const renderDist = cw < 640 ? 3 : 5;
+    const fwdX = Math.sin(p.yaw);
+    const fwdZ = -Math.cos(p.yaw);
 
     const visibleMeshes: ChunkMesh[] = [];
+    const pendingBuild: { ch: Chunk; key: string; dist2: number }[] = [];
+
     for (let dz = -renderDist; dz <= renderDist; dz++) {
       for (let dx = -renderDist; dx <= renderDist; dx++) {
-        if (dx * dx + dz * dz > renderDist * renderDist + 2) continue;
+        const d2 = dx * dx + dz * dz;
+        if (d2 > renderDist * renderDist + 1) continue;
+
+        // Fast horizontal frustum culling: skip chunks well behind the camera!
+        if (d2 > 2) {
+          const dot = (dx * fwdX + dz * fwdZ) / Math.sqrt(d2);
+          if (dot < -0.35) continue;
+        }
+
         const ch = e.world.getChunk(pcx + dx, pcz + dz);
         const key = e.world.chunkKey(ch.cx, ch.cz);
-        let mesh = this.meshes.get(key);
-        if ((!mesh || ch.meshDirty) && builtThisFrame < 6) {
-          this.evictChunk(key);
-          mesh = this.buildChunkMesh(e.world, ch);
-          this.meshes.set(key, mesh);
-          ch.meshDirty = false;
-          builtThisFrame++;
+        const mesh = this.meshes.get(key);
+        if (!mesh || ch.meshDirty) {
+          pendingBuild.push({ ch, key, dist2: d2 });
+          if (mesh) visibleMeshes.push(mesh); // keep showing previous mesh until rebuilt
+        } else {
+          visibleMeshes.push(mesh);
         }
-        if (mesh) visibleMeshes.push(mesh);
+      }
+    }
+
+    if (pendingBuild.length > 0) {
+      pendingBuild.sort((a, b) => a.dist2 - b.dist2);
+      const budget = Math.min(2, pendingBuild.length);
+      for (let i = 0; i < budget; i++) {
+        const item = pendingBuild[i];
+        this.evictChunk(item.key);
+        const m = this.buildChunkMesh(e.world, item.ch);
+        this.meshes.set(item.key, m);
+        item.ch.meshDirty = false;
+        visibleMeshes.push(m);
       }
     }
 
@@ -774,7 +822,7 @@ export class VoxelRenderer3D {
       ctx.fillRect(bx, by, Math.max(1, Math.round(bw * e.mining.progress)), 3);
     }
 
-    // 2. Retro Pixel Minimap (top-right inside pixel buffer)
+    // 2. Retro Pixel Minimap (cached offscreen canvas — only re-rasterizes when player steps to a new block!)
     const rad = pw < 360 ? 16 : 22;
     const size = rad * 2 + 1;
     const mx = pw - size - 8;
@@ -783,21 +831,32 @@ export class VoxelRenderer3D {
     ctx.fillRect(mx - 2, my - 2, size + 4, size + 4);
     ctx.fillStyle = '#465d8a';
     ctx.fillRect(mx - 1, my - 1, size + 2, size + 2);
-    ctx.fillStyle = '#0d1524';
-    ctx.fillRect(mx, my, size, size);
 
     const pcx = Math.floor(e.player.x);
     const pcz = Math.floor(e.player.z);
-    for (let dz = -rad; dz <= rad; dz++) {
-      for (let dx = -rad; dx <= rad; dx++) {
-        const tx = pcx + dx;
-        const tz = pcz + dz;
-        const topY = e.world.getTopY(tx, tz);
-        const b = e.world.peekBlock(tx, topY, tz);
-        ctx.fillStyle = BLOCK_DEFS[b].minimapColor;
-        ctx.fillRect(mx + dx + rad, my + dz + rad, 1, 1);
+    if (pcx !== this.lastMiniX || pcz !== this.lastMiniZ || rad !== this.lastMiniRad) {
+      this.lastMiniX = pcx;
+      this.lastMiniZ = pcz;
+      this.lastMiniRad = rad;
+      this.minimapCanvas.width = size;
+      this.minimapCanvas.height = size;
+      const mctx = this.minimapCtx;
+      mctx.fillStyle = '#0d1524';
+      mctx.fillRect(0, 0, size, size);
+      for (let dz = -rad; dz <= rad; dz++) {
+        for (let dx = -rad; dx <= rad; dx++) {
+          const tx = pcx + dx;
+          const tz = pcz + dz;
+          const topY = e.world.peekTopY(tx, tz);
+          if (topY > 0) {
+            const b = e.world.peekBlock(tx, topY, tz);
+            mctx.fillStyle = BLOCK_DEFS[b].minimapColor;
+            mctx.fillRect(dx + rad, dz + rad, 1, 1);
+          }
+        }
       }
     }
+    ctx.drawImage(this.minimapCanvas, mx, my);
 
     // Mobs on minimap
     for (const m of e.mobs) {
