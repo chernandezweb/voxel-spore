@@ -79,18 +79,14 @@
         </div>
       </div>
 
-      <!-- Live City Picker Modal -->
+      <!-- City Preselection Modal -->
       <div id="city-modal" class="modal-backdrop hidden">
         <div class="modal-card">
           <div class="modal-header">
-            <span class="modal-title">SPAWN IN ANY CITY</span>
+            <span class="modal-title">SELECT A CITY</span>
             <button id="btn-close-city" class="px-btn crimson">✕</button>
           </div>
-          <div class="city-input-row">
-            <input id="modal-city-input" class="city-input" type="text" value="Montreal" placeholder="Enter any city or neighborhood..." />
-            <button id="btn-modal-city-go" class="px-btn emerald">GO</button>
-          </div>
-          <div class="city-presets" id="modal-city-presets"></div>
+          <div class="city-presets big-grid" id="modal-city-presets"></div>
           <div class="city-status" id="modal-city-status"></div>
         </div>
       </div>
@@ -101,19 +97,15 @@
           <div class="title-eyebrow">EXPLORE · MINE · BUILD · SURVIVE</div>
           <h1 class="title-logo">VOXEL-SPORE</h1>
           <p class="title-sub">
-            Carve through crystal biomes, build your neon bunker, or spawn inside any real city.
+            Carve through crystal biomes, build your neon bunker, or explore a voxel city.
           </p>
           <div class="title-actions">
             <button id="btn-play" class="play-btn">▶ PLAY SURVIVAL</button>
             <button id="btn-play-creative" class="px-btn cyan big">✦ CREATIVE MODE</button>
           </div>
           <div class="city-box">
-            <div class="city-box-label">SPAWN IN ANY REAL CITY</div>
-            <div class="city-input-row">
-              <input id="title-city-input" class="city-input" type="text" value="Montreal" placeholder="Montreal, Paris, Tokyo..." />
-              <button id="btn-play-city" class="px-btn amber big">SPAWN CITY</button>
-            </div>
-            <div class="city-presets" id="title-city-presets"></div>
+            <div class="city-box-label">SPAWN IN A CITY</div>
+            <div class="city-presets big-grid" id="title-city-presets"></div>
             <div class="city-status" id="title-city-status"></div>
           </div>
           <div class="title-keys">

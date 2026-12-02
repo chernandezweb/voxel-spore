@@ -29,9 +29,7 @@ const elClock = document.getElementById('hud-clock')!;
 const elSelectedName = document.getElementById('hud-selected-name')!;
 
 const cityModal = document.getElementById('city-modal')!;
-const titleCityInput = document.getElementById('title-city-input') as HTMLInputElement;
 const titleCityStatus = document.getElementById('title-city-status')!;
-const modalCityInput = document.getElementById('modal-city-input') as HTMLInputElement;
 const modalCityStatus = document.getElementById('modal-city-status')!;
 
 const isTouchDevice = () =>
@@ -216,7 +214,7 @@ async function handleCitySpawn(query: string, statusEl: HTMLElement, fromTitle: 
   }
 }
 
-function populateCityPresets(containerId: string, input: HTMLInputElement, statusEl: HTMLElement, fromTitle: boolean) {
+function populateCityPresets(containerId: string, statusEl: HTMLElement, fromTitle: boolean) {
   const box = document.getElementById(containerId)!;
   box.innerHTML = '';
   for (const preset of CITY_PRESETS) {
@@ -224,22 +222,14 @@ function populateCityPresets(containerId: string, input: HTMLInputElement, statu
     btn.className = 'city-chip';
     btn.textContent = preset.name;
     btn.addEventListener('click', () => {
-      input.value = preset.name;
-      handleCitySpawn(preset.name, statusEl, fromTitle);
+      handleCitySpawn(preset.id, statusEl, fromTitle);
     });
     box.appendChild(btn);
   }
 }
 
-populateCityPresets('title-city-presets', titleCityInput, titleCityStatus, true);
-populateCityPresets('modal-city-presets', modalCityInput, modalCityStatus, false);
-
-document.getElementById('btn-play-city')!.addEventListener('click', () => {
-  handleCitySpawn(titleCityInput.value, titleCityStatus, true);
-});
-titleCityInput.addEventListener('keydown', ev => {
-  if (ev.key === 'Enter') handleCitySpawn(titleCityInput.value, titleCityStatus, true);
-});
+populateCityPresets('title-city-presets', titleCityStatus, true);
+populateCityPresets('modal-city-presets', modalCityStatus, false);
 
 document.getElementById('btn-city-modal')!.addEventListener('click', () => {
   engine.craftingOpen = true;
@@ -247,24 +237,11 @@ document.getElementById('btn-city-modal')!.addEventListener('click', () => {
   engine.actionPlace = false;
   if (document.pointerLockElement) document.exitPointerLock?.();
   cityModal.classList.remove('hidden');
-  modalCityInput.focus();
-  modalCityInput.select();
 });
 
 document.getElementById('btn-close-city')!.addEventListener('click', () => {
   cityModal.classList.add('hidden');
   engine.craftingOpen = false;
-});
-
-document.getElementById('btn-modal-city-go')!.addEventListener('click', () => {
-  handleCitySpawn(modalCityInput.value, modalCityStatus, false);
-});
-modalCityInput.addEventListener('keydown', ev => {
-  if (ev.key === 'Enter') handleCitySpawn(modalCityInput.value, modalCityStatus, false);
-  if (ev.key === 'Escape') {
-    cityModal.classList.add('hidden');
-    engine.craftingOpen = false;
-  }
 });
 
 // Top-Right Action Buttons

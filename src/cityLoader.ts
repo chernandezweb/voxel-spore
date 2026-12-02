@@ -1,109 +1,58 @@
-// VOXEL-SPORE // Live OpenStreetMap "Spawn in Any City" Loader & Voxel Map Builder
-// Uses Nominatim (geocoding) + Overpass API (real buildings, roads, parks, water)
-// with multi-mirror fallback and zero API keys required.
+// VOXEL-SPORE // Preselected Real-City Loader (Instant Pre-Baked OSM JSON + Built-in Landmarks)
 import { BlockId } from './types';
 
 export interface CityPreset {
+  id: string;
   name: string;
   lat: number;
   lon: number;
 }
 
 export const CITY_PRESETS: CityPreset[] = [
-  { name: 'Montreal', lat: 45.5017, lon: -73.5673 },
-  { name: 'Old Montreal', lat: 45.5082, lon: -73.5533 },
-  { name: 'New York', lat: 40.7580, lon: -73.9855 },
-  { name: 'Paris', lat: 48.8584, lon: 2.2945 },
-  { name: 'Tokyo', lat: 35.6595, lon: 139.7004 },
+  { id: 'montreal', name: 'Montreal', lat: 45.5017, lon: -73.5673 },
+  { id: 'old-montreal', name: 'Old Montreal', lat: 45.5082, lon: -73.5533 },
+  { id: 'new-york', name: 'New York', lat: 40.7580, lon: -73.9855 },
+  { id: 'paris', name: 'Paris', lat: 48.8584, lon: 2.2945 },
+  { id: 'tokyo', name: 'Tokyo', lat: 35.6595, lon: 139.7004 },
 ];
 
 export interface VoxelCityMap {
+  id: string;
   name: string;
   lat: number;
   lon: number;
-  radiusBlocks: number; // grid spans [-R..R] in X and Z
-  size: number;         // 2 * R + 1
-  // Per-column pre-rasterized city data (tiny flat typed arrays!)
-  ground: Uint8Array;      // ground surface BlockId
-  bldgHeight: Uint8Array;  // 0 = no building, >0 = height in blocks above ground
-  bldgStyle: Uint8Array;   // 0=stone, 1=cobble, 2=planks, 3=cyber-glass skyscraper
-  bldgEdge: Uint8Array;    // 1 = outer wall perimeter, 0 = hollow interior
-  streetLight: Uint8Array; // 1 = place a Cyber Torch lamppost here
+  radiusBlocks: number;
+  size: number;
+  ground: Uint8Array;
+  bldgHeight: Uint8Array;
+  bldgStyle: Uint8Array;
+  bldgEdge: Uint8Array;
+  streetLight: Uint8Array;
   spawnX: number;
   spawnZ: number;
   buildingCount: number;
 }
 
-const OVERPASS_MIRRORS = [
-  'https://overpass-api.de/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
-  'https://lz4.overpass-api.de/api/interpreter',
-];
-
-const METERS_PER_BLOCK = 2.2;
-const FETCH_RADIUS_M = 200;
-const GRID_RADIUS = 100; // 201 x 201 voxels (~440m x 440m real city!)
-const GROUND_Y = 5;
-
-export async function geocodeCity(query: string): Promise<CityPreset> {
-  const clean = query.trim();
-  const preset = CITY_PRESETS.find(p => p.name.toLowerCase() === clean.toLowerCase());
-  if (preset) return preset;
-
-  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(clean)}`;
-  const resp = await fetch(url, { headers: { Accept: 'application/json' } });
-  if (!resp.ok) throw new Error(`Geocoder error (${resp.status})`);
-  const arr = (await resp.json()) as { lat: string; lon: string; display_name: string }[];
-  if (!arr || arr.length === 0) {
-    throw new Error(`City "${clean}" not found`);
-  }
-  const shortName = arr[0].display_name.split(',')[0].trim();
-  return {
-    name: shortName || clean,
-    lat: parseFloat(arr[0].lat),
-    lon: parseFloat(arr[0].lon),
-  };
-}
-
-interface OsmNode {
-  type: 'node';
-  id: number;
+interface BakedCityJSON {
+  id: string;
+  name: string;
   lat: number;
   lon: number;
+  bldgs: [number, number, number[]][]; // [height, style, flat [x0,z0,x1,z1,...]]
+  roads: [number, number[]][];         // [halfW, flat [x0,z0,...]]
+  parks: number[][];
+  waters: number[][];
 }
 
-interface OsmWay {
-  type: 'way';
-  id: number;
-  nodes: number[];
-  tags?: Record<string, string>;
-}
+const GRID_RADIUS = 100;
+export const CITY_GROUND_Y = 5;
 
-type OsmElem = OsmNode | OsmWay;
-
-async function fetchOverpass(lat: number, lon: number): Promise<OsmElem[]> {
-  const q = `[out:json][timeout:18];(way["building"](around:${FETCH_RADIUS_M},${lat},${lon});way["highway"](around:${FETCH_RADIUS_M},${lat},${lon});way["leisure"~"park|garden|pitch"](around:${FETCH_RADIUS_M},${lat},${lon});way["natural"="water"](around:${FETCH_RADIUS_M},${lat},${lon}););out body;>;out skel qt;`;
-
-  let lastErr: unknown = null;
-  for (const endpoint of OVERPASS_MIRRORS) {
-    try {
-      const ctrl = new AbortController();
-      const timer = window.setTimeout(() => ctrl.abort(), 16000);
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        body: 'data=' + encodeURIComponent(q),
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        signal: ctrl.signal,
-      });
-      window.clearTimeout(timer);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const json = (await resp.json()) as { elements?: OsmElem[] };
-      if (json.elements) return json.elements;
-    } catch (err) {
-      lastErr = err;
-    }
+function toPairs(flat: number[]): [number, number][] {
+  const out: [number, number][] = [];
+  for (let i = 0; i + 1 < flat.length; i += 2) {
+    out.push([flat[i], flat[i + 1]]);
   }
-  throw new Error(`OpenStreetMap Overpass busy — try again (${String(lastErr)})`);
+  return out;
 }
 
 function rasterizePolygon(
@@ -138,9 +87,7 @@ function rasterizePolygon(
     for (let k = 0; k + 1 < nodesX.length; k += 2) {
       const x0 = Math.max(0, Math.floor(nodesX[k] + radius));
       const x1 = Math.min(size - 1, Math.ceil(nodesX[k + 1] + radius));
-      for (let gx = x0; gx <= x1; gx++) {
-        cb(gx, gz);
-      }
+      for (let gx = x0; gx <= x1; gx++) cb(gx, gz);
     }
   }
 }
@@ -164,55 +111,13 @@ function rasterizeLine(
       for (let dx = -halfW; dx <= halfW; dx++) {
         const gx = cx + dx;
         const gz = cz + dz;
-        if (gx >= 0 && gx < size && gz >= 0 && gz < size) {
-          cb(gx, gz);
-        }
+        if (gx >= 0 && gx < size && gz >= 0 && gz < size) cb(gx, gz);
       }
     }
   }
 }
 
-function parseBuildingHeight(tags: Record<string, string>, id: number): number {
-  if (tags.height) {
-    const m = parseFloat(tags.height);
-    if (!Number.isNaN(m) && m > 2) {
-      return Math.max(3, Math.min(44, Math.round(m / METERS_PER_BLOCK)));
-    }
-  }
-  if (tags['building:levels']) {
-    const lvls = parseFloat(tags['building:levels']);
-    if (!Number.isNaN(lvls) && lvls > 0) {
-      return Math.max(3, Math.min(44, Math.round(lvls * 1.8) + 1));
-    }
-  }
-  // Sensible varied urban height when OSM height tag is missing
-  return 4 + (id % 6);
-}
-
-export async function loadVoxelCity(
-  query: string,
-  onProgress?: (status: string) => void
-): Promise<VoxelCityMap> {
-  onProgress?.(`LOCATING ${query.toUpperCase()}...`);
-  const loc = await geocodeCity(query);
-
-  onProgress?.(`FETCHING ${loc.name.toUpperCase()} MAP...`);
-  const elements = await fetchOverpass(loc.lat, loc.lon);
-
-  onProgress?.(`VOXELIZING ${loc.name.toUpperCase()}...`);
-  const nodeMap = new Map<number, [number, number]>();
-  const cosLat = Math.cos((loc.lat * Math.PI) / 180);
-  const mPerDegLat = 111320;
-  const mPerDegLon = 111320 * cosLat;
-
-  for (const el of elements) {
-    if (el.type === 'node') {
-      const vx = ((el.lon - loc.lon) * mPerDegLon) / METERS_PER_BLOCK;
-      const vz = -((el.lat - loc.lat) * mPerDegLat) / METERS_PER_BLOCK;
-      nodeMap.set(el.id, [vx, vz]);
-    }
-  }
-
+function buildMapFromBaked(data: BakedCityJSON): VoxelCityMap {
   const size = GRID_RADIUS * 2 + 1;
   const total = size * size;
   const ground = new Uint8Array(total);
@@ -221,66 +126,32 @@ export async function loadVoxelCity(
   const bldgEdge = new Uint8Array(total);
   const streetLight = new Uint8Array(total);
 
-  // Default urban sidewalk/plaza base
   ground.fill(BlockId.COBBLE);
 
-  const parks: [number, number][][] = [];
-  const waters: [number, number][][] = [];
-  const roads: { pts: [number, number][]; width: number; lit: boolean }[] = [];
-  const buildings: { pts: [number, number][]; h: number; style: number }[] = [];
-
-  for (const el of elements) {
-    if (el.type !== 'way' || !el.tags || !el.nodes) continue;
-    const pts: [number, number][] = [];
-    for (const nid of el.nodes) {
-      const p = nodeMap.get(nid);
-      if (p) pts.push(p);
-    }
-    if (pts.length < 2) continue;
-
-    const tags = el.tags;
-    if (tags.building) {
-      const h = parseBuildingHeight(tags, el.id);
-      const style = h >= 14 ? 3 : el.id % 3;
-      buildings.push({ pts, h, style });
-    } else if (tags.natural === 'water') {
-      waters.push(pts);
-    } else if (tags.leisure) {
-      parks.push(pts);
-    } else if (tags.highway) {
-      const hw = tags.highway;
-      const major = hw === 'primary' || hw === 'secondary' || hw === 'trunk' || hw === 'tertiary';
-      const foot = hw === 'footway' || hw === 'path' || hw === 'cycleway' || hw === 'steps';
-      roads.push({ pts, width: major ? 2 : foot ? 0 : 1, lit: major || hw === 'residential' });
-    }
-  }
-
-  // 1. Parks -> Grass
-  for (const pts of parks) {
-    rasterizePolygon(pts, size, GRID_RADIUS, (gx, gz) => {
+  for (const flat of data.parks) {
+    rasterizePolygon(toPairs(flat), size, GRID_RADIUS, (gx, gz) => {
       ground[gz * size + gx] = BlockId.GRASS;
     });
   }
 
-  // 2. Water -> Water
-  for (const pts of waters) {
-    rasterizePolygon(pts, size, GRID_RADIUS, (gx, gz) => {
+  for (const flat of data.waters) {
+    rasterizePolygon(toPairs(flat), size, GRID_RADIUS, (gx, gz) => {
       ground[gz * size + gx] = BlockId.WATER;
     });
   }
 
-  // 3. Roads -> Dark Stone Asphalt + Periodic Cyber Torch Streetlights
-  for (const r of roads) {
-    for (let i = 0; i < r.pts.length - 1; i++) {
-      const [x0, z0] = r.pts[i];
-      const [x1, z1] = r.pts[i + 1];
-      rasterizeLine(x0, z0, x1, z1, r.width, size, GRID_RADIUS, (gx, gz) => {
+  for (const [halfW, flat] of data.roads) {
+    const pts = toPairs(flat);
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x0, z0] = pts[i];
+      const [x1, z1] = pts[i + 1];
+      rasterizeLine(x0, z0, x1, z1, halfW, size, GRID_RADIUS, (gx, gz) => {
         if (ground[gz * size + gx] !== BlockId.WATER) {
           ground[gz * size + gx] = BlockId.STONE;
         }
       });
-      if (r.lit && i % 3 === 0) {
-        const lx = Math.round(x0 + GRID_RADIUS) + r.width + 1;
+      if (halfW >= 1 && i % 3 === 0) {
+        const lx = Math.round(x0 + GRID_RADIUS) + halfW + 1;
         const lz = Math.round(z0 + GRID_RADIUS);
         if (lx >= 1 && lx < size - 1 && lz >= 1 && lz < size - 1) {
           streetLight[lz * size + lx] = 1;
@@ -289,19 +160,17 @@ export async function loadVoxelCity(
     }
   }
 
-  // 4. Buildings -> Extruded Voxel Footprints
-  for (const b of buildings) {
-    rasterizePolygon(b.pts, size, GRID_RADIUS, (gx, gz) => {
+  for (const [h, style, flat] of data.bldgs) {
+    rasterizePolygon(toPairs(flat), size, GRID_RADIUS, (gx, gz) => {
       const idx = gz * size + gx;
-      if (b.h > bldgHeight[idx]) {
-        bldgHeight[idx] = b.h;
-        bldgStyle[idx] = b.style;
-        streetLight[idx] = 0; // no streetlight inside building
+      if (h > bldgHeight[idx]) {
+        bldgHeight[idx] = h;
+        bldgStyle[idx] = style;
+        streetLight[idx] = 0;
       }
     });
   }
 
-  // 5. Mark building perimeter cells so buildings have hollow walkable interiors!
   for (let gz = 1; gz < size - 1; gz++) {
     for (let gx = 1; gx < size - 1; gx++) {
       const idx = gz * size + gx;
@@ -318,10 +187,9 @@ export async function loadVoxelCity(
     }
   }
 
-  // 6. Pick a clean open street/plaza spawn point closest to (0, 0)
   let spawnX = 0;
   let spawnZ = 0;
-  outer: for (let r = 0; r <= 30; r++) {
+  outer: for (let r = 0; r <= 35; r++) {
     for (let dz = -r; dz <= r; dz++) {
       for (let dx = -r; dx <= r; dx++) {
         const gx = GRID_RADIUS + dx;
@@ -337,9 +205,10 @@ export async function loadVoxelCity(
   }
 
   return {
-    name: loc.name,
-    lat: loc.lat,
-    lon: loc.lon,
+    id: data.id,
+    name: data.name,
+    lat: data.lat,
+    lon: data.lon,
     radiusBlocks: GRID_RADIUS,
     size,
     ground,
@@ -349,8 +218,112 @@ export async function loadVoxelCity(
     streetLight,
     spawnX,
     spawnZ,
-    buildingCount: buildings.length,
+    buildingCount: data.bldgs.length,
   };
 }
 
-export { GROUND_Y as CITY_GROUND_Y };
+/** Deterministic offline architectural city blueprint fallback (guarantees 100% instant load!) */
+function buildProceduralCity(preset: CityPreset): BakedCityJSON {
+  const bldgs: [number, number, number[]][] = [];
+  const roads: [number, number[]][] = [];
+  const parks: number[][] = [];
+  const waters: number[][] = [];
+
+  const rect = (x0: number, z0: number, x1: number, z1: number) => [x0, z0, x1, z0, x1, z1, x0, z1];
+  const hash = (a: number, b: number) => {
+    let n = Math.imul(a + 37, 374761393) + Math.imul(b + 19, 668265263) + preset.id.charCodeAt(0) * 997;
+    n = (n ^ (n >>> 13)) >>> 0;
+    return ((Math.imul(n, 1274126177) >>> 0) % 1000) / 1000;
+  };
+
+  // Avenue grid
+  const step = preset.id === 'old-montreal' ? 20 : preset.id === 'paris' ? 24 : 22;
+  for (let i = -88; i <= 88; i += step) {
+    roads.push([2, [-95, i, 95, i]]);
+    roads.push([2, [i, -95, i, 95]]);
+  }
+
+  if (preset.id === 'montreal') {
+    // Dorchester Square park + Place Ville Marie cruciform skyscraper + downtown skyline
+    parks.push(rect(-20, 4, -2, 20));
+    bldgs.push([38, 3, rect(6, -16, 18, -10)]);
+    bldgs.push([38, 3, rect(9, -19, 15, -7)]);
+    bldgs.push([42, 3, rect(28, 6, 40, 18)]);
+  } else if (preset.id === 'old-montreal') {
+    // St. Lawrence Riverfront + Place Jacques-Cartier + Notre-Dame twin towers
+    waters.push(rect(-95, 42, 95, 95));
+    parks.push(rect(-12, 22, 12, 38));
+    bldgs.push([24, 1, rect(-18, -18, -12, -12)]);
+    bldgs.push([24, 1, rect(-8, -18, -2, -12)]);
+    bldgs.push([15, 1, rect(-18, -16, -2, -6)]);
+  } else if (preset.id === 'paris') {
+    // Champ de Mars + Seine + Eiffel Tower stepped silhouette
+    waters.push(rect(-95, -80, 95, -58));
+    parks.push(rect(-22, -48, 22, 48));
+    bldgs.push([12, 3, rect(-10, -10, 10, 10)]);
+    bldgs.push([24, 3, rect(-7, -7, 7, 7)]);
+    bldgs.push([36, 3, rect(-4, -4, 4, 4)]);
+    bldgs.push([44, 3, rect(-2, -2, 2, 2)]);
+  } else if (preset.id === 'tokyo') {
+    // Shibuya Scramble Crossing + diagonal neon avenue + dense cyber towers
+    roads.push([3, [-80, -80, 80, 80]]);
+    roads.push([3, [-80, 80, 80, -80]]);
+  } else {
+    // New York Midtown + Central Park edge
+    parks.push(rect(-90, -90, 90, -56));
+  }
+
+  // Fill surrounding city blocks with realistic buildings
+  for (let bz = -88; bz < 88; bz += step) {
+    for (let bx = -88; bx < 88; bx += step) {
+      if (Math.abs(bx) < 22 && Math.abs(bz) < 22) continue;
+      if (preset.id === 'old-montreal' && bz > 34) continue;
+      if (preset.id === 'paris' && (bz < -52 || (Math.abs(bx) < 24 && Math.abs(bz) < 50))) continue;
+      if (preset.id === 'new-york' && bz < -52) continue;
+
+      const r = hash(bx, bz);
+      if (r < 0.12) {
+        parks.push(rect(bx + 4, bz + 4, bx + step - 4, bz + step - 4));
+        continue;
+      }
+      const maxH =
+        preset.id === 'new-york' ? 38 : preset.id === 'tokyo' ? 34 : preset.id === 'montreal' ? 30 : preset.id === 'paris' ? 14 : 11;
+      const minH = preset.id === 'old-montreal' || preset.id === 'paris' ? 6 : 10;
+      const h = Math.round(minH + r * (maxH - minH));
+      const style =
+        preset.id === 'tokyo' ? 3 : preset.id === 'old-montreal' ? (r > 0.5 ? 1 : 2) : h >= 16 ? 3 : Math.floor(r * 3);
+      bldgs.push([h, style, rect(bx + 4, bz + 4, bx + step - 4, bz + step - 4)]);
+    }
+  }
+
+  return { id: preset.id, name: preset.name, lat: preset.lat, lon: preset.lon, bldgs, roads, parks, waters };
+}
+
+export async function loadVoxelCity(
+  cityIdOrName: string,
+  onProgress?: (status: string) => void
+): Promise<VoxelCityMap> {
+  const preset =
+    CITY_PRESETS.find(
+      p => p.id === cityIdOrName.toLowerCase() || p.name.toLowerCase() === cityIdOrName.toLowerCase()
+    ) || CITY_PRESETS[0];
+
+  onProgress?.(`LOADING ${preset.name.toUpperCase()}...`);
+
+  try {
+    const resp = await fetch(`./cities/${preset.id}.json`);
+    if (resp.ok) {
+      const ct = resp.headers.get('content-type') || '';
+      if (ct.includes('json')) {
+        const baked = (await resp.json()) as BakedCityJSON;
+        if (baked && Array.isArray(baked.bldgs) && baked.bldgs.length > 0) {
+          return buildMapFromBaked(baked);
+        }
+      }
+    }
+  } catch {
+    // fall back seamlessly to built-in city blueprint
+  }
+
+  return buildMapFromBaked(buildProceduralCity(preset));
+}

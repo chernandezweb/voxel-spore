@@ -505,23 +505,34 @@ html, body {
 .city-presets {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
-  margin-top: 8px;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.city-presets.big-grid {
+  justify-content: center;
 }
 
 .city-chip {
   background: var(--surface-1);
-  color: var(--text-secondary);
-  border: 1.5px solid var(--border-dim);
+  color: var(--text-primary);
+  border: 2px solid var(--border-mid);
+  box-shadow: 2px 2px 0 #04070e;
   font-family: var(--font-display);
-  font-size: 9px;
-  padding: 3px 7px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 7px 11px;
   cursor: pointer;
 }
 
 .city-chip:hover {
-  border-color: var(--cyan);
-  color: var(--text-white);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
+.city-chip:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
 }
 
 .city-status {
