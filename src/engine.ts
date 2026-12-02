@@ -531,7 +531,8 @@ export class VoxelEngine {
 
     soundEngine.playBreak(def.sound);
 
-    if (def.drop !== BlockId.AIR) {
+    // Don't clutter ground with drops in Creative mode (just like Minecraft!)
+    if (!this.player.creative && def.drop !== BlockId.AIR) {
       this.drops.push({
         id: this.nextId++,
         block: def.drop,
@@ -625,6 +626,13 @@ export class VoxelEngine {
       }
       this.onHotbarChange?.();
     }
+  }
+
+  canFitItem(block: BlockId): boolean {
+    for (const s of this.player.hotbar) {
+      if (!s || (s.block === block && s.count < 99)) return true;
+    }
+    return false;
   }
 
   addItem(block: BlockId, count: number): boolean {
@@ -846,19 +854,22 @@ export class VoxelEngine {
         d.vy = 0;
       }
 
-      const dx = p.x - d.x;
-      const dy = p.y + 0.5 - d.y;
-      const dz = p.z - d.z;
-      const dist = Math.hypot(dx, dy, dz);
-      if (d.age > 0.2 && dist < 2.6) {
-        d.x += (dx / Math.max(0.1, dist)) * dt * 8.0;
-        d.y += (dy / Math.max(0.1, dist)) * dt * 6.0;
-        d.z += (dz / Math.max(0.1, dist)) * dt * 8.0;
-      }
-      if (d.age > 0.2 && dist < 1.25) {
-        if (this.addItem(d.block, 1)) {
-          soundEngine.playPickup();
-          this.drops.splice(i, 1);
+      // Only magnet-pull & collect if the player's hotbar can actually hold this block!
+      if (d.age > 0.2 && this.canFitItem(d.block)) {
+        const dx = p.x - d.x;
+        const dy = p.y + 0.5 - d.y;
+        const dz = p.z - d.z;
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist < 2.6) {
+          d.x += (dx / Math.max(0.1, dist)) * dt * 8.0;
+          d.y += (dy / Math.max(0.1, dist)) * dt * 6.0;
+          d.z += (dz / Math.max(0.1, dist)) * dt * 8.0;
+        }
+        if (dist < 1.25) {
+          if (this.addItem(d.block, 1)) {
+            soundEngine.playPickup();
+            this.drops.splice(i, 1);
+          }
         }
       }
     }
