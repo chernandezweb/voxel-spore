@@ -1,9 +1,10 @@
 // VOXEL-SPORE 3D // Chunked 3D Voxel World (16x16x24) + Fast 3D DDA Raycasting
 // Flat Uint8Array storage (6 KB/chunk), dirty-mesh tracking, & delta-only persistence.
 import { BLOCK_DEFS, BlockId } from './types';
+import { CITY_GROUND_Y, VoxelCityMap } from './cityLoader';
 
 export const CHUNK_SIZE = 16;
-export const WORLD_H = 24; // y = 0 (bedrock) .. 23 (sky build cap)
+export const WORLD_H = 56; // y = 0 (bedrock) .. 55 (skyscrapers & build cap!)
 export const SEA_LEVEL = 5;
 
 export interface Chunk {
@@ -69,10 +70,17 @@ export class VoxelWorld {
   readonly seed: number;
   chunks = new Map<string, Chunk>();
   private edits = new Map<string, BlockId>();
+  city: VoxelCityMap | null = null;
   dirtyForSave = false;
 
   constructor(seed = 20742) {
     this.seed = seed;
+  }
+
+  setCityMap(city: VoxelCityMap | null): void {
+    this.city = city;
+    this.chunks.clear();
+    this.edits.clear();
   }
 
   chunkKey(cx: number, cz: number): string {
@@ -113,6 +121,10 @@ export class VoxelWorld {
 
     const baseX = cx * CHUNK_SIZE;
     const baseZ = cz * CHUNK_SIZE;
+
+    if (this.city) {
+      return this.generateCityChunk(cx, cz, this.city, blocks, heightMap);
+    }
 
     for (let lz = 0; lz < CHUNK_SIZE; lz++) {
       const wz = baseZ + lz;
@@ -228,6 +240,106 @@ export class VoxelWorld {
           }
         }
         heightMap[lz * CHUNK_SIZE + lx] = top;
+      }
+    }
+
+    return { cx, cz, blocks, heightMap, meshDirty: true };
+  }
+
+  private generateCityChunk(
+    cx: number,
+    cz: number,
+    city: VoxelCityMap,
+    blocks: Uint8Array,
+    heightMap: Uint8Array
+  ): Chunk {
+    const baseX = cx * CHUNK_SIZE;
+    const baseZ = cz * CHUNK_SIZE;
+    const R = city.radiusBlocks;
+    const size = city.size;
+
+    for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+      const wz = baseZ + lz;
+      const gz = wz + R;
+      for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+        const wx = baseX + lx;
+        const gx = wx + R;
+
+        blocks[this.blockIndex(lx, 0, lz)] = BlockId.BEDROCK;
+        for (let y = 1; y < CITY_GROUND_Y; y++) {
+          blocks[this.blockIndex(lx, y, lz)] = y < 4 ? BlockId.STONE : BlockId.DIRT;
+        }
+
+        const inCity = gx >= 0 && gx < size && gz >= 0 && gz < size;
+        if (!inCity) {
+          blocks[this.blockIndex(lx, CITY_GROUND_Y, lz)] = BlockId.GRASS;
+          heightMap[lz * CHUNK_SIZE + lx] = CITY_GROUND_Y;
+          continue;
+        }
+
+        const idx = gz * size + gx;
+        const surf = city.ground[idx] as BlockId;
+        blocks[this.blockIndex(lx, CITY_GROUND_Y, lz)] = surf;
+
+        let topY = CITY_GROUND_Y;
+        const bh = city.bldgHeight[idx];
+
+        if (bh > 0) {
+          const roofY = Math.min(WORLD_H - 2, CITY_GROUND_Y + bh);
+          const style = city.bldgStyle[idx];
+          const isEdge = city.bldgEdge[idx] === 1;
+
+          const wallBlock =
+            style === 3
+              ? BlockId.CYBER_WALL
+              : style === 2
+              ? BlockId.PLANKS
+              : style === 1
+              ? BlockId.COBBLE
+              : BlockId.STONE;
+
+          if (isEdge) {
+            for (let y = CITY_GROUND_Y + 1; y < roofY; y++) {
+              const fy = y - CITY_GROUND_Y;
+              const isWindow =
+                fy >= 2 &&
+                fy % 2 === 0 &&
+                (style === 3 ? (wx + wz) % 2 === 0 : (wx + wz) % 3 === 0);
+              blocks[this.blockIndex(lx, y, lz)] = isWindow ? BlockId.GLASS : wallBlock;
+            }
+          }
+          // Roof cap (solid walkable roof!)
+          blocks[this.blockIndex(lx, roofY, lz)] = style === 3 ? BlockId.CYBER_WALL : BlockId.STONE;
+          topY = roofY;
+
+          // Glowing Cyber-Crystal rooftop spire/beacon on tall skyscrapers
+          if (style === 3 && isEdge && bh >= 16 && (wx % 7 === 0 && wz % 7 === 0) && roofY + 1 < WORLD_H) {
+            blocks[this.blockIndex(lx, roofY + 1, lz)] = BlockId.CRYSTAL_ORE;
+            topY = roofY + 1;
+          }
+        } else if (city.streetLight[idx] === 1 && surf !== BlockId.WATER) {
+          blocks[this.blockIndex(lx, CITY_GROUND_Y + 1, lz)] = BlockId.CYBER_WALL;
+          blocks[this.blockIndex(lx, CITY_GROUND_Y + 2, lz)] = BlockId.TORCH;
+          topY = CITY_GROUND_Y + 2;
+        } else if (surf === BlockId.GRASS && lx >= 2 && lx < CHUNK_SIZE - 2 && lz >= 2 && lz < CHUNK_SIZE - 2) {
+          const r = hash2D(wx, wz, this.seed + 303);
+          if (r > 0.965) {
+            blocks[this.blockIndex(lx, CITY_GROUND_Y + 1, lz)] = BlockId.WOOD;
+            blocks[this.blockIndex(lx, CITY_GROUND_Y + 2, lz)] = BlockId.WOOD;
+            blocks[this.blockIndex(lx, CITY_GROUND_Y + 3, lz)] = BlockId.LEAVES;
+            topY = CITY_GROUND_Y + 3;
+          }
+        }
+
+        // Apply any player edits
+        for (let y = 1; y < WORLD_H; y++) {
+          const edited = this.edits.get(this.editKey(wx, y, wz));
+          if (edited !== undefined) {
+            blocks[this.blockIndex(lx, y, lz)] = edited;
+            if (edited !== BlockId.AIR && y > topY) topY = y;
+          }
+        }
+        heightMap[lz * CHUNK_SIZE + lx] = topY;
       }
     }
 

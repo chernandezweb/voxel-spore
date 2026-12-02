@@ -13,6 +13,7 @@ import {
 import { RaycastHit, VoxelWorld, WORLD_H } from './world';
 import { VoxelRenderer3D } from './renderer3d';
 import { soundEngine } from './audio';
+import { CITY_GROUND_Y, loadVoxelCity, VoxelCityMap } from './cityLoader';
 
 const SAVE_KEY = 'voxel_spore_3d_save_v1';
 
@@ -973,8 +974,27 @@ export class VoxelEngine {
     this.particles = [];
     this.player = this.createDefaultPlayer();
     this.dayTime = 0.22;
-    this.onToast?.('NEW 3D WORLD GENERATED!');
+    this.onToast?.('NEW WORLD GENERATED!');
     this.onHotbarChange?.();
     this.onHudUpdate?.();
+  }
+
+  async spawnInCity(query: string, onProgress?: (msg: string) => void): Promise<VoxelCityMap> {
+    const city = await loadVoxelCity(query, onProgress);
+    this.world.setCityMap(city);
+    this.renderer.clearAllMeshes();
+    this.mobs = [];
+    this.drops = [];
+    this.particles = [];
+    this.player.x = city.spawnX + 0.5;
+    this.player.z = city.spawnZ + 0.5;
+    this.player.y = CITY_GROUND_Y + 1;
+    this.player.vy = 0;
+    this.player.pitch = -0.05;
+    this.dayTime = 0.22;
+    this.onToast?.(`${city.name.toUpperCase()} (${city.buildingCount} BUILDINGS)`);
+    this.onHotbarChange?.();
+    this.onHudUpdate?.();
+    return city;
   }
 }

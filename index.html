@@ -20,7 +20,7 @@
       <div id="hud-top-left" class="hud-panel hidden">
         <div class="hud-row">
           <span class="badge-tag" id="hud-mode">SURVIVAL</span>
-          <span class="hud-title">VOXEL-SPORE</span>
+          <span class="hud-title" id="hud-world-name">VOXEL-SPORE</span>
         </div>
         <div class="hp-bar-wrap">
           <div class="hp-bar-fill" id="hud-hp-fill"></div>
@@ -34,6 +34,7 @@
 
       <!-- Top-Right Quick Actions -->
       <div id="hud-top-right" class="hud-panel hidden">
+        <button id="btn-city-modal" class="px-btn amber" title="Spawn in Any City">CITY</button>
         <button id="btn-craft" class="px-btn cyan" title="Crafting [E]">CRAFT</button>
         <button id="btn-day" class="px-btn amber" title="Toggle Day/Night [T]">☀/☾</button>
         <button id="btn-creative" class="px-btn emerald" title="Toggle Creative/Survival [G]">MODE</button>
@@ -78,17 +79,42 @@
         </div>
       </div>
 
+      <!-- Live City Picker Modal -->
+      <div id="city-modal" class="modal-backdrop hidden">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span class="modal-title">SPAWN IN ANY CITY</span>
+            <button id="btn-close-city" class="px-btn crimson">✕</button>
+          </div>
+          <div class="city-input-row">
+            <input id="modal-city-input" class="city-input" type="text" value="Montreal" placeholder="Enter any city or neighborhood..." />
+            <button id="btn-modal-city-go" class="px-btn emerald">GO</button>
+          </div>
+          <div class="city-presets" id="modal-city-presets"></div>
+          <div class="city-status" id="modal-city-status"></div>
+        </div>
+      </div>
+
       <!-- Title Overlay (Live 3D Voxel World orbiting behind!) -->
       <div id="title-overlay" class="modal-backdrop">
         <div class="title-card">
           <div class="title-eyebrow">EXPLORE · MINE · BUILD · SURVIVE</div>
           <h1 class="title-logo">VOXEL-SPORE</h1>
           <p class="title-sub">
-            Carve through crystal biomes, craft your neon bunker, and survive the night.
+            Carve through crystal biomes, build your neon bunker, or spawn inside any real city.
           </p>
           <div class="title-actions">
             <button id="btn-play" class="play-btn">▶ PLAY SURVIVAL</button>
             <button id="btn-play-creative" class="px-btn cyan big">✦ CREATIVE MODE</button>
+          </div>
+          <div class="city-box">
+            <div class="city-box-label">SPAWN IN ANY REAL CITY</div>
+            <div class="city-input-row">
+              <input id="title-city-input" class="city-input" type="text" value="Montreal" placeholder="Montreal, Paris, Tokyo..." />
+              <button id="btn-play-city" class="px-btn amber big">SPAWN CITY</button>
+            </div>
+            <div class="city-presets" id="title-city-presets"></div>
+            <div class="city-status" id="title-city-status"></div>
           </div>
           <div class="title-keys">
             <span><b>Desktop:</b> Click to Look · WASD · SPACE Jump · LMB Mine · RMB/F Place · E Craft</span>

@@ -3,6 +3,7 @@ import { VoxelEngine } from './engine';
 import { BLOCK_DEFS, CRAFT_RECIPES } from './types';
 import { getVoxelAtlas3D } from './pixelArt';
 import { soundEngine } from './audio';
+import { CITY_PRESETS } from './cityLoader';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const overlayCanvas = document.getElementById('overlay-canvas') as HTMLCanvasElement;
@@ -20,11 +21,18 @@ const hotbarSlots = document.getElementById('hotbar-slots')!;
 const toastBanner = document.getElementById('toast-banner')!;
 
 const elMode = document.getElementById('hud-mode')!;
+const elWorldName = document.getElementById('hud-world-name')!;
 const elHpFill = document.getElementById('hud-hp-fill')!;
 const elHpText = document.getElementById('hud-hp-text')!;
 const elCoords = document.getElementById('hud-coords')!;
 const elClock = document.getElementById('hud-clock')!;
 const elSelectedName = document.getElementById('hud-selected-name')!;
+
+const cityModal = document.getElementById('city-modal')!;
+const titleCityInput = document.getElementById('title-city-input') as HTMLInputElement;
+const titleCityStatus = document.getElementById('title-city-status')!;
+const modalCityInput = document.getElementById('modal-city-input') as HTMLInputElement;
+const modalCityStatus = document.getElementById('modal-city-status')!;
 
 const isTouchDevice = () =>
   'ontouchstart' in window || navigator.maxTouchPoints > 0 || window.innerWidth <= 820;
@@ -131,6 +139,7 @@ function updateHud() {
   const p = engine.player;
   elMode.textContent = p.creative ? 'CREATIVE' : 'SURVIVAL';
   elMode.classList.toggle('creative', p.creative);
+  elWorldName.textContent = engine.world.city ? engine.world.city.name.toUpperCase() : 'VOXEL-SPORE';
 
   const hpPct = Math.max(0, Math.min(100, (p.hp / p.maxHp) * 100));
   elHpFill.style.width = `${hpPct}%`;
@@ -177,6 +186,86 @@ function beginGame(creative: boolean) {
 
 document.getElementById('btn-play')!.addEventListener('click', () => beginGame(false));
 document.getElementById('btn-play-creative')!.addEventListener('click', () => beginGame(true));
+
+// Live "Spawn in Any City" Picker (Title Screen & In-Game Modal)
+let cityLoading = false;
+
+async function handleCitySpawn(query: string, statusEl: HTMLElement, fromTitle: boolean) {
+  if (cityLoading) return;
+  const clean = query.trim() || 'Montreal';
+  cityLoading = true;
+  statusEl.style.color = 'var(--cyan)';
+  statusEl.textContent = `LOCATING ${clean.toUpperCase()}...`;
+  try {
+    await engine.spawnInCity(clean, msg => {
+      statusEl.textContent = msg;
+    });
+    statusEl.textContent = '';
+    cityModal.classList.add('hidden');
+    engine.craftingOpen = false;
+    if (fromTitle) {
+      beginGame(true); // Start in Creative Fly Mode so you can explore & fly over the skyline right away!
+    } else if (!isTouchDevice()) {
+      requestLock();
+    }
+  } catch (err) {
+    statusEl.style.color = 'var(--crimson)';
+    statusEl.textContent = err instanceof Error ? err.message : 'Failed to load city';
+  } finally {
+    cityLoading = false;
+  }
+}
+
+function populateCityPresets(containerId: string, input: HTMLInputElement, statusEl: HTMLElement, fromTitle: boolean) {
+  const box = document.getElementById(containerId)!;
+  box.innerHTML = '';
+  for (const preset of CITY_PRESETS) {
+    const btn = document.createElement('button');
+    btn.className = 'city-chip';
+    btn.textContent = preset.name;
+    btn.addEventListener('click', () => {
+      input.value = preset.name;
+      handleCitySpawn(preset.name, statusEl, fromTitle);
+    });
+    box.appendChild(btn);
+  }
+}
+
+populateCityPresets('title-city-presets', titleCityInput, titleCityStatus, true);
+populateCityPresets('modal-city-presets', modalCityInput, modalCityStatus, false);
+
+document.getElementById('btn-play-city')!.addEventListener('click', () => {
+  handleCitySpawn(titleCityInput.value, titleCityStatus, true);
+});
+titleCityInput.addEventListener('keydown', ev => {
+  if (ev.key === 'Enter') handleCitySpawn(titleCityInput.value, titleCityStatus, true);
+});
+
+document.getElementById('btn-city-modal')!.addEventListener('click', () => {
+  engine.craftingOpen = true;
+  engine.actionMine = false;
+  engine.actionPlace = false;
+  if (document.pointerLockElement) document.exitPointerLock?.();
+  cityModal.classList.remove('hidden');
+  modalCityInput.focus();
+  modalCityInput.select();
+});
+
+document.getElementById('btn-close-city')!.addEventListener('click', () => {
+  cityModal.classList.add('hidden');
+  engine.craftingOpen = false;
+});
+
+document.getElementById('btn-modal-city-go')!.addEventListener('click', () => {
+  handleCitySpawn(modalCityInput.value, modalCityStatus, false);
+});
+modalCityInput.addEventListener('keydown', ev => {
+  if (ev.key === 'Enter') handleCitySpawn(modalCityInput.value, modalCityStatus, false);
+  if (ev.key === 'Escape') {
+    cityModal.classList.add('hidden');
+    engine.craftingOpen = false;
+  }
+});
 
 // Top-Right Action Buttons
 document.getElementById('btn-craft')!.addEventListener('click', () => toggleCrafting());
@@ -345,6 +434,7 @@ canvas.addEventListener('pointercancel', ev => {
 // Keyboard Controls
 window.addEventListener('keydown', ev => {
   if (!engine.running) return;
+  if (document.activeElement?.tagName === 'INPUT') return;
   engine.keys.add(ev.code);
 
   if (ev.code === 'Space') {
