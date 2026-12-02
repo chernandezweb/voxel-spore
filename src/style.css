@@ -542,6 +542,44 @@ html, body {
   min-height: 14px;
 }
 
+/* ==========================================================================
+   BIG INTERACTIVE WORLD MAP MODAL [M]
+   ========================================================================== */
+.map-card {
+  max-width: 500px;
+}
+
+.map-canvas-wrap {
+  display: flex;
+  justify-content: center;
+  background: #060911;
+  border: 2px solid var(--border-mid);
+  padding: 4px;
+}
+
+#big-map-canvas {
+  width: min(420px, 82vw, 62vh);
+  height: min(420px, 82vw, 62vh);
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  cursor: crosshair;
+  display: block;
+}
+
+.map-footer {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 10px;
+  color: var(--text-secondary);
+}
+
+.map-legend {
+  color: var(--cyan);
+}
+
 .modal-header {
   display: flex;
   align-items: center;

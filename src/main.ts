@@ -32,6 +32,16 @@ const cityModal = document.getElementById('city-modal')!;
 const titleCityStatus = document.getElementById('title-city-status')!;
 const modalCityStatus = document.getElementById('modal-city-status')!;
 
+const mapModal = document.getElementById('map-modal')!;
+const bigMapCanvas = document.getElementById('big-map-canvas') as HTMLCanvasElement;
+const bigMapCtx = bigMapCanvas.getContext('2d')!;
+const mapTitle = document.getElementById('map-title')!;
+const mapHoverCoords = document.getElementById('map-hover-coords')!;
+let mapOpen = false;
+let mapCenterX = 0;
+let mapCenterZ = 0;
+let mapRadius = 100;
+
 const isTouchDevice = () =>
   'ontouchstart' in window || navigator.maxTouchPoints > 0 || window.innerWidth <= 820;
 
@@ -244,6 +254,133 @@ document.getElementById('btn-close-city')!.addEventListener('click', () => {
   engine.craftingOpen = false;
 });
 
+function renderBigMap() {
+  const city = engine.world.city;
+  if (city) {
+    mapCenterX = 0;
+    mapCenterZ = 0;
+    mapRadius = city.radiusBlocks;
+    mapTitle.textContent = `${city.name.toUpperCase()} MAP — CLICK TO TELEPORT`;
+  } else {
+    mapCenterX = Math.floor(engine.player.x);
+    mapCenterZ = Math.floor(engine.player.z);
+    mapRadius = 64;
+    mapTitle.textContent = 'WORLD MAP — CLICK TO TELEPORT';
+  }
+
+  const size = mapRadius * 2 + 1;
+  bigMapCanvas.width = size;
+  bigMapCanvas.height = size;
+  bigMapCtx.imageSmoothingEnabled = false;
+  bigMapCtx.fillStyle = '#090d17';
+  bigMapCtx.fillRect(0, 0, size, size);
+
+  if (city) {
+    // Fast direct draw of the entire pre-baked city map!
+    for (let gz = 0; gz < size; gz++) {
+      for (let gx = 0; gx < size; gx++) {
+        const idx = gz * size + gx;
+        const bh = city.bldgHeight[idx];
+        if (bh > 0) {
+          // Height-shaded buildings (skyscrapers pop in crisp cyber-blue!)
+          bigMapCtx.fillStyle = bh >= 20 ? '#38e8ff' : bh >= 12 ? '#5a7db8' : '#7b8fa8';
+        } else {
+          const g = city.ground[idx] as keyof typeof BLOCK_DEFS;
+          bigMapCtx.fillStyle = BLOCK_DEFS[g]?.minimapColor || '#647085';
+        }
+        bigMapCtx.fillRect(gx, gz, 1, 1);
+      }
+    }
+  } else {
+    // Wide procedural world terrain radar centered on player
+    for (let dz = -mapRadius; dz <= mapRadius; dz++) {
+      for (let dx = -mapRadius; dx <= mapRadius; dx++) {
+        const wx = mapCenterX + dx;
+        const wz = mapCenterZ + dz;
+        const topY = engine.world.getTopY(wx, wz);
+        const b = engine.world.getBlock(wx, topY, wz);
+        bigMapCtx.fillStyle = BLOCK_DEFS[b].minimapColor;
+        bigMapCtx.fillRect(dx + mapRadius, dz + mapRadius, 1, 1);
+      }
+    }
+  }
+
+  // Draw nearby mobs
+  for (const m of engine.mobs) {
+    const mx = Math.round(m.x - mapCenterX) + mapRadius;
+    const mz = Math.round(m.z - mapCenterZ) + mapRadius;
+    if (mx >= 0 && mx < size && mz >= 0 && mz < size) {
+      bigMapCtx.fillStyle = m.hostile ? '#ff4466' : '#22e58a';
+      bigMapCtx.fillRect(mx - 1, mz - 1, 2, 2);
+    }
+  }
+
+  // Draw player position + look direction arrow
+  const px = Math.round(engine.player.x - mapCenterX) + mapRadius;
+  const pz = Math.round(engine.player.z - mapCenterZ) + mapRadius;
+  if (px >= 0 && px < size && pz >= 0 && pz < size) {
+    const lx = Math.round(Math.sin(engine.player.yaw) * 6);
+    const lz = Math.round(-Math.cos(engine.player.yaw) * 6);
+    bigMapCtx.strokeStyle = '#38e8ff';
+    bigMapCtx.lineWidth = 2;
+    bigMapCtx.beginPath();
+    bigMapCtx.moveTo(px, pz);
+    bigMapCtx.lineTo(px + lx, pz + lz);
+    bigMapCtx.stroke();
+
+    bigMapCtx.fillStyle = '#090d17';
+    bigMapCtx.fillRect(px - 3, pz - 3, 7, 7);
+    bigMapCtx.fillStyle = '#ffe066';
+    bigMapCtx.fillRect(px - 2, pz - 2, 5, 5);
+  }
+}
+
+function toggleBigMap(force?: boolean) {
+  mapOpen = force !== undefined ? force : !mapOpen;
+  mapModal.classList.toggle('hidden', !mapOpen);
+  if (mapOpen) {
+    engine.craftingOpen = true;
+    engine.actionMine = false;
+    engine.actionPlace = false;
+    craftModal.classList.add('hidden');
+    cityModal.classList.add('hidden');
+    if (document.pointerLockElement) document.exitPointerLock?.();
+    renderBigMap();
+  } else {
+    engine.craftingOpen = false;
+    if (!isTouchDevice() && engine.running) {
+      requestLock();
+    }
+  }
+}
+
+function mapEventToWorld(ev: MouseEvent | PointerEvent): { wx: number; wz: number } {
+  const rect = bigMapCanvas.getBoundingClientRect();
+  const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+  const nz = Math.max(0, Math.min(1, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+  const size = mapRadius * 2 + 1;
+  const wx = mapCenterX + Math.floor(nx * size) - mapRadius;
+  const wz = mapCenterZ + Math.floor(nz * size) - mapRadius;
+  return { wx, wz };
+}
+
+bigMapCanvas.addEventListener('pointermove', ev => {
+  if (!mapOpen) return;
+  const { wx, wz } = mapEventToWorld(ev);
+  mapHoverCoords.textContent = `Teleport to X:${wx}  Z:${wz}`;
+});
+
+bigMapCanvas.addEventListener('pointerdown', ev => {
+  if (!mapOpen) return;
+  ev.stopPropagation();
+  const { wx, wz } = mapEventToWorld(ev);
+  engine.teleportTo(wx, wz);
+  toggleBigMap(false);
+});
+
+document.getElementById('btn-map')!.addEventListener('click', () => toggleBigMap());
+document.getElementById('btn-close-map')!.addEventListener('click', () => toggleBigMap(false));
+
 // Top-Right Action Buttons
 document.getElementById('btn-craft')!.addEventListener('click', () => toggleCrafting());
 document.getElementById('btn-close-craft')!.addEventListener('click', () => toggleCrafting(false));
@@ -417,16 +554,18 @@ window.addEventListener('keydown', ev => {
   if (ev.code === 'Space') {
     ev.preventDefault();
     if (!engine.player.flying) engine.triggerJump();
+  } else if (ev.code === 'KeyM') {
+    toggleBigMap();
   } else if (ev.code === 'KeyE' || ev.code === 'KeyC') {
+    if (mapOpen) toggleBigMap(false);
     toggleCrafting();
-  } else if (ev.code === 'Escape' && engine.craftingOpen) {
-    toggleCrafting(false);
+  } else if (ev.code === 'Escape') {
+    if (mapOpen) toggleBigMap(false);
+    else if (engine.craftingOpen) toggleCrafting(false);
   } else if (ev.code === 'KeyT') {
     engine.toggleDayNight();
   } else if (ev.code === 'KeyG') {
     engine.toggleCreative();
-  } else if (ev.code === 'KeyM') {
-    soundEngine.enabled = !soundEngine.enabled;
   } else if (ev.code.startsWith('Digit')) {
     const n = parseInt(ev.code.slice(5), 10);
     if (n >= 1 && n <= 9) engine.selectSlot(n - 1);

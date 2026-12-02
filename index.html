@@ -34,11 +34,12 @@
 
       <!-- Top-Right Quick Actions -->
       <div id="hud-top-right" class="hud-panel hidden">
-        <button id="btn-city-modal" class="px-btn amber" title="Spawn in Any City">CITY</button>
+        <button id="btn-map" class="px-btn cyan" title="World Map & Teleport [M]">MAP</button>
+        <button id="btn-city-modal" class="px-btn amber" title="Select a City">CITY</button>
         <button id="btn-craft" class="px-btn cyan" title="Crafting [E]">CRAFT</button>
         <button id="btn-day" class="px-btn amber" title="Toggle Day/Night [T]">☀/☾</button>
         <button id="btn-creative" class="px-btn emerald" title="Toggle Creative/Survival [G]">MODE</button>
-        <button id="btn-audio" class="px-btn" title="Toggle Audio [M]">SFX</button>
+        <button id="btn-audio" class="px-btn" title="Toggle Audio">SFX</button>
         <button id="btn-reset" class="px-btn crimson" title="Generate New World">NEW</button>
       </div>
 
@@ -76,6 +77,23 @@
             <button id="btn-close-craft" class="px-btn crimson">✕</button>
           </div>
           <div id="craft-list" class="craft-grid"></div>
+        </div>
+      </div>
+
+      <!-- Big Interactive World Map Modal [M] -->
+      <div id="map-modal" class="modal-backdrop hidden">
+        <div class="modal-card map-card">
+          <div class="modal-header">
+            <span class="modal-title" id="map-title">WORLD MAP — CLICK TO TELEPORT</span>
+            <button id="btn-close-map" class="px-btn crimson">✕</button>
+          </div>
+          <div class="map-canvas-wrap">
+            <canvas id="big-map-canvas" width="201" height="201"></canvas>
+          </div>
+          <div class="map-footer">
+            <span id="map-hover-coords">Click or tap anywhere on the map to teleport</span>
+            <span class="map-legend">■ You · ■ Buildings · ■ Parks · ■ Water</span>
+          </div>
         </div>
       </div>
 

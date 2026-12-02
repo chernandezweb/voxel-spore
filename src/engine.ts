@@ -979,6 +979,19 @@ export class VoxelEngine {
     this.onHudUpdate?.();
   }
 
+  teleportTo(tx: number, tz: number): void {
+    const x = Math.round(tx);
+    const z = Math.round(tz);
+    const groundY = this.world.getGroundHeight(x, z);
+    this.player.x = x + 0.5;
+    this.player.z = z + 0.5;
+    this.player.y = groundY + (this.player.flying ? 1 : 0);
+    this.player.vy = 0;
+    soundEngine.playCraft();
+    this.onToast?.(`TELEPORTED TO X:${x} Z:${z}`);
+    this.onHudUpdate?.();
+  }
+
   async spawnInCity(query: string, onProgress?: (msg: string) => void): Promise<VoxelCityMap> {
     const city = await loadVoxelCity(query, onProgress);
     this.world.setCityMap(city);
