@@ -151,6 +151,19 @@ engine.onHotbarChange = () => {
   if (engine.craftingOpen) renderCraftMenu();
 };
 
+function requestLock() {
+  try {
+    const res = (canvas.requestPointerLock as (opts?: { unadjustedMovement?: boolean }) => Promise<void> | void)?.({
+      unadjustedMovement: true,
+    });
+    if (res && typeof (res as Promise<void>).catch === 'function') {
+      (res as Promise<void>).catch(() => canvas.requestPointerLock?.());
+    }
+  } catch {
+    canvas.requestPointerLock?.();
+  }
+}
+
 function beginGame(creative: boolean) {
   if (creative && !engine.player.creative) engine.toggleCreative();
   titleOverlay.classList.add('hidden');
@@ -160,7 +173,7 @@ function beginGame(creative: boolean) {
   engine.start();
   updateTouchVisibility();
   if (!isTouchDevice()) {
-    canvas.requestPointerLock?.();
+    requestLock();
   }
 }
 
@@ -246,17 +259,22 @@ joyZone.addEventListener('pointerup', releaseJoy);
 joyZone.addEventListener('pointercancel', releaseJoy);
 
 // Desktop Pointer Lock + Mobile Touch Drag-to-Look on Canvas!
+let lookPointerId: number | null = null;
+let lastLookX = 0;
+let lastLookY = 0;
+let ignoreLockEvents = 0;
+
 document.addEventListener('pointerlockchange', () => {
   engine.pointerLocked = document.pointerLockElement === canvas;
-  if (!engine.pointerLocked) {
+  lookPointerId = null;
+  if (engine.pointerLocked) {
+    // Discard the initial OS cursor-recenter jump events right after locking
+    ignoreLockEvents = 2;
+  } else {
     engine.actionMine = false;
     engine.actionPlace = false;
   }
 });
-
-let lookPointerId: number | null = null;
-let lastLookX = 0;
-let lastLookY = 0;
 
 canvas.addEventListener('contextmenu', ev => ev.preventDefault());
 
@@ -265,17 +283,18 @@ canvas.addEventListener('pointerdown', ev => {
 
   if (ev.pointerType === 'mouse') {
     if (!engine.pointerLocked) {
-      canvas.requestPointerLock?.();
+      requestLock();
     }
     if (ev.button === 2) {
       engine.actionPlace = true;
     } else if (ev.button === 0) {
       engine.actionMine = true;
     }
-    // Also allow click-drag look fallback if pointer lock isn't active
-    lookPointerId = ev.pointerId;
-    lastLookX = ev.clientX;
-    lastLookY = ev.clientY;
+    if (!engine.pointerLocked) {
+      lookPointerId = ev.pointerId;
+      lastLookX = ev.clientX;
+      lastLookY = ev.clientY;
+    }
   } else {
     // Touch drag anywhere on canvas rotates the 3D camera!
     lookPointerId = ev.pointerId;
@@ -286,10 +305,18 @@ canvas.addEventListener('pointerdown', ev => {
 });
 
 window.addEventListener('mousemove', ev => {
-  if (!engine.running || engine.craftingOpen) return;
-  if (engine.pointerLocked) {
-    engine.rotateLook(ev.movementX * 0.0028, ev.movementY * 0.0028);
+  if (!engine.running || engine.craftingOpen || !engine.pointerLocked) return;
+  if (ignoreLockEvents > 0) {
+    ignoreLockEvents--;
+    return;
   }
+  const mx = ev.movementX;
+  const my = ev.movementY;
+  // Reject bogus Chromium/Windows Pointer Lock recenter spikes (>220px in a single event)
+  if (Math.abs(mx) > 220 || Math.abs(my) > 220) return;
+  const clampedX = Math.max(-90, Math.min(90, mx));
+  const clampedY = Math.max(-90, Math.min(90, my));
+  engine.rotateLook(clampedX * 0.0026, clampedY * 0.0026);
 });
 
 canvas.addEventListener('pointermove', ev => {
