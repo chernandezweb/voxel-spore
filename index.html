@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>VOXEL-SPORE // 2.5D Pixel-Art Sandbox</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Silkscreen:wght@400;700&family=JetBrains+Mono:wght@600;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- Crisp Low-Res 2.5D Pixel-Art Framebuffer Canvas -->
+      <canvas id="game-canvas"></canvas>
+
+      <!-- Top-Left HUD: Status, Coordinates, HP, Day/Night -->
+      <div id="hud-top-left" class="hud-panel hidden">
+        <div class="hud-row">
+          <span class="badge-tag" id="hud-mode">SURVIVAL</span>
+          <span class="hud-title">VOXEL-SPORE</span>
+          <span class="fps-pill" id="hud-fps">60 FPS</span>
+        </div>
+        <div class="hp-bar-wrap">
+          <div class="hp-bar-fill" id="hud-hp-fill"></div>
+          <span class="hp-bar-text" id="hud-hp-text">HP 100 / 100</span>
+        </div>
+        <div class="meta-row">
+          <span id="hud-coords">X:0 Y:0 Z:3</span>
+          <span id="hud-clock">☀ 11:16</span>
+        </div>
+      </div>
+
+      <!-- Top-Right Quick Actions -->
+      <div id="hud-top-right" class="hud-panel hidden">
+        <button id="btn-craft" class="px-btn cyan" title="Crafting [E]">CRAFT</button>
+        <button id="btn-day" class="px-btn amber" title="Toggle Day/Night [T]">☀/☾</button>
+        <button id="btn-creative" class="px-btn emerald" title="Toggle Creative/Survival [G]">MODE</button>
+        <button id="btn-audio" class="px-btn" title="Toggle Audio [M]">SFX</button>
+        <button id="btn-reset" class="px-btn crimson" title="Generate New World">NEW</button>
+      </div>
+
+      <!-- Bottom Hotbar (1-9 + Tap Friendly) -->
+      <div id="hud-bottom" class="hidden">
+        <div class="hotbar-label" id="hud-selected-name">WOOD PLANKS</div>
+        <div id="hotbar-slots" class="hotbar-grid"></div>
+        <div class="controls-hint" id="desktop-hint">
+          WASD Move · SPACE Jump · LMB Mine · RMB/F Place · 1-9/Wheel Slot · E Craft
+        </div>
+      </div>
+
+      <!-- Mobile Touch Controls (Auto-shown on touch devices, or narrow screens) -->
+      <div id="mobile-controls" class="hidden">
+        <div id="joy-zone">
+          <div id="joy-base">
+            <div id="joy-knob"></div>
+          </div>
+        </div>
+        <div id="mobile-actions">
+          <button id="btn-touch-mode" class="touch-btn mine-active">⛏ MINE</button>
+          <button id="btn-touch-jump" class="touch-btn">▲ JUMP</button>
+        </div>
+      </div>
+
+      <!-- Crafting Modal -->
+      <div id="craft-modal" class="modal-backdrop hidden">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span class="modal-title">CRAFTING BENCH</span>
+            <button id="btn-close-craft" class="px-btn crimson">✕</button>
+          </div>
+          <div id="craft-list" class="craft-grid"></div>
+        </div>
+      </div>
+
+      <!-- Title Overlay (Live 2.5D Voxel World visible behind!) -->
+      <div id="title-overlay" class="modal-backdrop">
+        <div class="title-card">
+          <div class="title-eyebrow">2.5D PIXEL-ART SPRITE-STACKED SANDBOX</div>
+          <h1 class="title-logo">VOXEL-SPORE</h1>
+          <p class="title-sub">
+            Ultra-optimized voxel crafting, mining &amp; cyber-bioluminescent nights.
+            Built with crisp integer pixel-art rendering for 60-144 FPS on Desktop &amp; Mobile.
+          </p>
+          <div class="title-actions">
+            <button id="btn-play" class="play-btn">▶ ENTER WORLD</button>
+            <button id="btn-play-creative" class="px-btn cyan big">✦ CREATIVE SANDBOX</button>
+          </div>
+          <div class="title-keys">
+            <span><b>Desktop:</b> WASD · SPACE Jump · LMB Mine · RMB/F Place · E Craft</span>
+            <span><b>Mobile:</b> Left Thumbstick · Tap/Hold Blocks · Toggle Mine/Place</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

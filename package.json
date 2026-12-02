@@ -1,0 +1,16 @@
+{
+  "name": "voxel-spore",
+  "private": true,
+  "version": "1.0.0",
+  "description": "VOXEL-SPORE — Ultra-optimized 2.5D Pixel-Art Voxel Sandbox in the rendering style of Cyber-Spore 207",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5208",
+    "build": "tsc && vite build",
+    "preview": "vite preview --port 5208"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.2",
+    "vite": "^5.4.8"
+  }
+}
