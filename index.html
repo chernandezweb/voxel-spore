@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <title>VOXEL-SPORE</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Silkscreen:wght@400;700&family=JetBrains+Mono:wght@600;800&display=swap" rel="stylesheet" />
+    <script type="module" crossorigin src="./assets/index-CDTTWYzu.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-stRh2XVE.css">
+  </head>
+  <body>
+    <div id="app">
+      <!-- Crisp Low-Res 3D WebGL Pixel Framebuffer -->
+      <canvas id="game-canvas"></canvas>
+      <!-- Crisp 2D Pixel Overlay (Crosshair, Mining Bar, Minimap) -->
+      <canvas id="overlay-canvas"></canvas>
+
+      <!-- Top-Left HUD: Status, Coordinates, HP, Day/Night -->
+      <div id="hud-top-left" class="hud-panel hidden">
+        <div class="hud-row">
+          <span class="badge-tag" id="hud-mode">SURVIVAL</span>
+          <span class="hud-title" id="hud-world-name">VOXEL-SPORE</span>
+        </div>
+        <div class="hp-bar-wrap">
+          <div class="hp-bar-fill" id="hud-hp-fill"></div>
+          <span class="hp-bar-text" id="hud-hp-text">HP 100 / 100</span>
+        </div>
+        <div class="meta-row">
+          <span id="hud-coords">X:0 Y:7 Z:0</span>
+          <span id="hud-clock">☀ 11:16</span>
+        </div>
+      </div>
+
+      <!-- Top-Right Quick Actions -->
+      <div id="hud-top-right" class="hud-panel hidden">
+        <button id="btn-map" class="px-btn cyan" title="World Map & Teleport [M]">MAP</button>
+        <button id="btn-city-modal" class="px-btn amber" title="Select a City">CITY</button>
+        <button id="btn-craft" class="px-btn cyan" title="Crafting [E]">CRAFT</button>
+        <button id="btn-day" class="px-btn amber" title="Toggle Day/Night [T]">☀/☾</button>
+        <button id="btn-creative" class="px-btn emerald" title="Toggle Creative/Survival [G]">MODE</button>
+        <button id="btn-audio" class="px-btn" title="Toggle Audio">SFX</button>
+        <button id="btn-reset" class="px-btn crimson" title="Generate New World">NEW</button>
+      </div>
+
+      <!-- Center Toast -->
+      <div id="toast-banner" class="hidden"></div>
+
+      <!-- Bottom Hotbar (1-9 + Tap Friendly) -->
+      <div id="hud-bottom" class="hidden">
+        <div class="hotbar-label" id="hud-selected-name">WOOD PLANKS</div>
+        <div id="hotbar-slots" class="hotbar-grid"></div>
+        <div class="controls-hint" id="desktop-hint">
+          Click to Lock Mouse · WASD Move · SPACE Jump/Fly · LMB Mine · RMB/F Place · 1-9 Slot · E Craft
+        </div>
+      </div>
+
+      <!-- Mobile Touch Controls (Left Thumbstick + Right Drag-Look + Action Buttons) -->
+      <div id="mobile-controls" class="hidden">
+        <div id="joy-zone">
+          <div id="joy-base">
+            <div id="joy-knob"></div>
+          </div>
+        </div>
+        <div id="mobile-actions">
+          <button id="btn-touch-mine" class="touch-btn mine-active">⛏ MINE</button>
+          <button id="btn-touch-place" class="touch-btn place-active">▣ PLACE</button>
+          <button id="btn-touch-jump" class="touch-btn">▲ JUMP</button>
+        </div>
+      </div>
+
+      <!-- Crafting Modal -->
+      <div id="craft-modal" class="modal-backdrop hidden">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span class="modal-title">BACKPACK &amp; CRAFTING</span>
+            <button id="btn-close-craft" class="px-btn crimson">✕</button>
+          </div>
+          <div class="bag-label">BACKPACK · CLICK A SLOT TO SWAP WITH SELECTED HOTBAR SLOT</div>
+          <div id="backpack-slots" class="backpack-grid"></div>
+          <div class="bag-label" style="margin-top:10px">CRAFTING</div>
+          <div id="craft-list" class="craft-grid"></div>
+        </div>
+      </div>
+
+      <!-- Big Interactive World Map Modal [M] -->
+      <div id="map-modal" class="modal-backdrop hidden">
+        <div class="modal-card map-card">
+          <div class="modal-header">
+            <span class="modal-title" id="map-title">WORLD MAP — CLICK TO TELEPORT</span>
+            <button id="btn-close-map" class="px-btn crimson">✕</button>
+          </div>
+          <div class="map-canvas-wrap">
+            <canvas id="big-map-canvas" width="402" height="402"></canvas>
+          </div>
+          <div id="map-landmark-bar" class="city-presets"></div>
+          <div class="map-footer">
+            <span id="map-hover-coords">Click or tap anywhere on the map to teleport</span>
+            <span class="map-legend">
+              <b style="color:#ffe066">■</b> You ·
+              <b style="color:#38e8ff">■</b> Towers ·
+              <b style="color:#3ec46d">■</b> Parks ·
+              <b style="color:#1b8cc4">■</b> Water
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- City Preselection Modal -->
+      <div id="city-modal" class="modal-backdrop hidden">
+        <div class="modal-card">
+          <div class="modal-header">
+            <span class="modal-title">SELECT A CITY</span>
+            <button id="btn-close-city" class="px-btn crimson">✕</button>
+          </div>
+          <div class="city-presets big-grid" id="modal-city-presets"></div>
+          <div class="city-status" id="modal-city-status"></div>
+        </div>
+      </div>
+
+      <!-- Title Overlay (Live 3D Voxel World orbiting behind!) -->
+      <div id="title-overlay" class="modal-backdrop">
+        <div class="title-card">
+          <div class="title-eyebrow">EXPLORE · MINE · BUILD · SURVIVE</div>
+          <h1 class="title-logo">VOXEL-SPORE</h1>
+          <p class="title-sub">
+            Carve through crystal biomes, build your neon bunker, or explore a voxel city.
+          </p>
+          <div class="title-actions">
+            <button id="btn-play" class="play-btn">▶ PLAY SURVIVAL</button>
+            <button id="btn-play-creative" class="px-btn cyan big">✦ CREATIVE MODE</button>
+          </div>
+          <div class="city-box">
+            <div class="city-box-label">SPAWN IN A CITY</div>
+            <div class="city-presets big-grid" id="title-city-presets"></div>
+            <div class="city-status" id="title-city-status"></div>
+          </div>
+          <div class="title-keys">
+            <span><b>Desktop:</b> Click to Look · WASD · SPACE Jump · LMB Mine · RMB/F Place · E Craft</span>
+            <span><b>Mobile:</b> Thumbstick · Drag to Look · MINE / PLACE / JUMP</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+  </body>
+</html>
