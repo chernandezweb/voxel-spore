@@ -263,7 +263,7 @@ export class VoxelEngine {
     this.pruneTimer -= dt;
     if (this.pruneTimer <= 0) {
       this.pruneTimer = 4;
-      this.world.pruneFarChunks(this.player.x, this.player.z, 5, key => this.renderer.evictChunk(key));
+      this.world.pruneFarChunks(this.player.x, this.player.z, 7, key => this.renderer.evictChunk(key));
     }
 
     this.saveTimer -= dt;

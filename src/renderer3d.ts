@@ -468,23 +468,25 @@ export class VoxelRenderer3D {
     const eyeZ = p.z;
 
     const aspect = cw / Math.max(1, ch);
-    const proj = makePerspective((72 * Math.PI) / 180, aspect, 0.15, 78);
+    const proj = makePerspective((72 * Math.PI) / 180, aspect, 0.15, 160);
     const view = makeViewMatrix(eyeX, eyeY, eyeZ, p.yaw, p.pitch);
     const vp = mulMat4(proj, view);
 
-    // Ensure chunks around player are loaded & meshed (budget max 3 chunk rebuilds/frame for zero stutter!)
+    // Wide skyline render distance (5 chunks = 80 blocks on desktop, 3 chunks = 48 blocks on mobile!)
     const pcx = Math.floor(p.x / CHUNK_SIZE);
     const pcz = Math.floor(p.z / CHUNK_SIZE);
-    const renderDist = cw < 640 ? 2 : 3;
+    const renderDist = cw < 640 ? 3 : 5;
     let builtThisFrame = 0;
 
     const visibleMeshes: ChunkMesh[] = [];
     for (let dz = -renderDist; dz <= renderDist; dz++) {
       for (let dx = -renderDist; dx <= renderDist; dx++) {
+        // Circular frustum trim so corners don't waste GPU
+        if (dx * dx + dz * dz > renderDist * renderDist + 2) continue;
         const ch = e.world.getChunk(pcx + dx, pcz + dz);
         const key = e.world.chunkKey(ch.cx, ch.cz);
         let mesh = this.meshes.get(key);
-        if ((!mesh || ch.meshDirty) && builtThisFrame < 3) {
+        if ((!mesh || ch.meshDirty) && builtThisFrame < 5) {
           this.evictChunk(key);
           mesh = this.buildChunkMesh(e.world, ch);
           this.meshes.set(key, mesh);
@@ -501,8 +503,8 @@ export class VoxelRenderer3D {
     gl.uniform3f(this.uCamPos, eyeX, eyeY, eyeZ);
     gl.uniform3f(this.uFogColor, skyR, skyG, skyB);
     gl.uniform1f(this.uAmbient, 1.0 - night * 0.68);
-    gl.uniform1f(this.uFogStart, renderDist * CHUNK_SIZE * 0.55);
-    gl.uniform1f(this.uFogEnd, renderDist * CHUNK_SIZE * 0.98);
+    gl.uniform1f(this.uFogStart, renderDist * CHUNK_SIZE * 0.72);
+    gl.uniform1f(this.uFogEnd, renderDist * CHUNK_SIZE * 1.15);
 
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.blockTex);
