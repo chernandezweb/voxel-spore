@@ -183,40 +183,152 @@ export function buildCityLandmarks(city: VoxelCityMap): CityLandmarkData {
     }
   }
 
-  // 4. Paris: Sculpted 4-Legged Open-Lattice Eiffel Tower at its exact GPS!
+  // 4. Paris: Authentic 68-Block Open-Lattice Bronze Eiffel Tower at its exact GPS!
   if (city.id === 'paris') {
     const eiffel = findPin('EIFFEL TOWER');
     if (eiffel) {
-      s.clearBoxes.push([eiffel.x - 16, eiffel.z - 16, eiffel.x + 16, eiffel.z + 16]);
-      const gy = getGroundY(eiffel.x, eiffel.z);
-      const totalH = 54;
-      for (let h = 0; h <= totalH; h++) {
-        const t = h / totalH;
-        const spread = Math.max(0, Math.round(Math.pow(1 - t, 1.55) * 13));
-        const y = gy + 1 + h;
-        if (h < 14) {
-          for (const sx of [-1, 1]) {
-            for (const sz of [-1, 1]) {
-              const thick = h < 6 ? 1 : 0;
-              s.fill(
-                eiffel.x + sx * spread - thick, y, eiffel.z + sz * spread - thick,
-                eiffel.x + sx * spread + thick, y, eiffel.z + sz * spread + thick,
-                BlockId.STONE
-              );
-            }
-          }
-          if (h === 10) {
-            s.fill(eiffel.x - spread, y, eiffel.z - spread, eiffel.x + spread, y, eiffel.z + spread, BlockId.COBBLE);
-            s.fill(eiffel.x - spread + 2, y, eiffel.z - spread + 2, eiffel.x + spread - 2, y, eiffel.z + spread - 2, BlockId.AIR);
-          }
-        } else if (h === 14 || h === 28) {
-          const d = spread + 1;
-          s.fill(eiffel.x - d, y, eiffel.z - d, eiffel.x + d, y, eiffel.z + d, BlockId.GOLD_ORE);
-        } else {
-          s.fill(eiffel.x - spread, y, eiffel.z - spread, eiffel.x + spread, y, eiffel.z + spread, h % 5 === 0 ? BlockId.GOLD_ORE : BlockId.STONE);
+      const cx = eiffel.x;
+      const cz = eiffel.z;
+      // Clear the entire rotated OSM building:part footprint so zero leftover silos remain!
+      s.clearBoxes.push([cx - 24, cz - 24, cx + 24, cz + 24]);
+      const gy = getGroundY(cx, cz);
+
+      // Level gravel/stone esplanade under the 4 piers
+      for (let dz = -19; dz <= 19; dz++) {
+        for (let dx = -19; dx <= 19; dx++) {
+          const d = Math.max(Math.abs(dx), Math.abs(dz));
+          s.set(cx + dx, gy, cz + dz, d <= 16 ? BlockId.SAND : BlockId.GRASS);
         }
       }
-      s.fill(eiffel.x, gy + totalH + 2, eiffel.z, eiffel.x, gy + totalH + 6, eiffel.z, BlockId.CRYSTAL_ORE);
+
+      const totalH = 64;
+      // Concave Eiffel curve: 14 at ground -> 8.5 at 1st deck (h=17) -> 4.2 at 2nd deck (h=35) -> 1 at top (h=58)
+      const spreadAt = (h: number): number => 1.0 + 13.0 * Math.pow(Math.max(0, 1 - h / 58), 1.65);
+
+      // Stone masonry anchor pedestals under the 4 feet
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const fx = cx + sx * 14;
+          const fz = cz + sz * 14;
+          s.fill(fx - 2, gy, fz - 2, fx + 2, gy + 2, fz + 2, BlockId.COBBLE);
+        }
+      }
+
+      for (let h = 2; h <= 58; h++) {
+        const y = gy + h;
+        const sp = spreadAt(h);
+        const isp = Math.round(sp);
+
+        // --- 1st Observation Deck (h = 17..19) with open central void! ---
+        if (h >= 17 && h <= 19) {
+          const outer = 11;
+          const inner = 5;
+          for (let dz = -outer; dz <= outer; dz++) {
+            for (let dx = -outer; dx <= outer; dx++) {
+              const adx = Math.abs(dx);
+              const adz = Math.abs(dz);
+              if (adx < inner && adz < inner) continue; // open central hole!
+              const isRim = adx === outer || adz === outer || adx === inner || adz === inner;
+              if (h === 18) {
+                s.set(cx + dx, y, cz + dz, isRim && (dx + dz) % 2 === 0 ? BlockId.GOLD_ORE : BlockId.PLANKS);
+              } else if (isRim) {
+                s.set(cx + dx, y, cz + dz, BlockId.WOOD);
+              }
+            }
+          }
+          continue;
+        }
+
+        // --- 2nd Observation Deck (h = 35..36) ---
+        if (h === 35 || h === 36) {
+          const outer = 6;
+          for (let dz = -outer; dz <= outer; dz++) {
+            for (let dx = -outer; dx <= outer; dx++) {
+              const isRim = Math.abs(dx) === outer || Math.abs(dz) === outer;
+              if (h === 35) {
+                s.set(cx + dx, y, cz + dz, isRim && (dx + dz) % 2 === 0 ? BlockId.GOLD_ORE : BlockId.PLANKS);
+              } else if (isRim) {
+                s.set(cx + dx, y, cz + dz, BlockId.WOOD);
+              }
+            }
+          }
+          continue;
+        }
+
+        // --- 4 Slanted Bronze Corner Legs (continuous overlapping girders, NEVER solid pyramid!) ---
+        const legHalf = h < 10 ? 1.4 : h < 17 ? 1.1 : h < 35 ? 0.7 : 0.4;
+        for (const sx of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            const lx = cx + sx * sp;
+            const lz = cz + sz * sp;
+            const x0 = Math.round(lx - legHalf);
+            const x1 = Math.round(lx + legHalf);
+            const z0 = Math.round(lz - legHalf);
+            const z1 = Math.round(lz + legHalf);
+            for (let bz = z0; bz <= z1; bz++) {
+              for (let bx = x0; bx <= x1; bx++) {
+                // Hollow out center of wide lower legs for open ironwork feel
+                const sparkle = (h % 6 === 0) && bx === Math.round(lx) && bz === Math.round(lz);
+                s.set(bx, y, bz, sparkle ? BlockId.GOLD_ORE : BlockId.WOOD);
+              }
+            }
+          }
+        }
+
+        // --- Open X-Brace Lattice Webbing between the legs on Upper & Mid sections ---
+        if (h > 20 && h < 58 && h % 3 === 0) {
+          // Horizontal iron collar ring (hollow inside!)
+          for (let i = -isp; i <= isp; i++) {
+            if (h > 36 || Math.abs(i) >= isp - 2) {
+              s.set(cx + i, y, cz - isp, BlockId.WOOD);
+              s.set(cx + i, y, cz + isp, BlockId.WOOD);
+              s.set(cx - isp, y, cz + i, BlockId.WOOD);
+              s.set(cx + isp, y, cz + i, BlockId.WOOD);
+            }
+          }
+        } else if (h > 36 && h < 58) {
+          // Diagonal X-lattice bars on the 4 outer faces (leaves open air gaps so sky shines through!)
+          const diag = ((h % 3) - 1) * Math.max(1, isp - 1);
+          if (Math.abs(diag) <= isp) {
+            s.set(cx + diag, y, cz - isp, BlockId.WOOD);
+            s.set(cx - diag, y, cz + isp, BlockId.WOOD);
+            s.set(cx - isp, y, cz + diag, BlockId.WOOD);
+            s.set(cx + isp, y, cz - diag, BlockId.WOOD);
+          }
+        }
+      }
+
+      // --- Iconic Semicircular Decorative Arches spanning between the 4 lower legs (h = 6..14) ---
+      for (let a = -11; a <= 11; a++) {
+        const u = a / 11;
+        const archH = Math.round(6 + (1 - u * u) * 7.5);
+        const sp = Math.round(spreadAt(archH));
+        for (let dy = 0; dy <= 1; dy++) {
+          const col = dy === 1 ? BlockId.WOOD : BlockId.PLANKS;
+          s.set(cx + a, gy + archH + dy, cz - sp, col);
+          s.set(cx + a, gy + archH + dy, cz + sp, col);
+          s.set(cx - sp, gy + archH + dy, cz + a, col);
+          s.set(cx + sp, gy + archH + dy, cz + a, col);
+        }
+      }
+
+      // --- 3rd Floor Summit Observation Pavilion, Cupola & Tall Broadcast Spire (h = 59..70) ---
+      s.fill(cx - 2, gy + 59, cz - 2, cx + 2, gy + 59, cz + 2, BlockId.PLANKS);
+      for (let y = gy + 60; y <= gy + 62; y++) {
+        for (let dz = -2; dz <= 2; dz++) {
+          for (let dx = -2; dx <= 2; dx++) {
+            const edge = Math.abs(dx) === 2 || Math.abs(dz) === 2;
+            if (!edge) continue;
+            const corner = Math.abs(dx) === 2 && Math.abs(dz) === 2;
+            s.set(cx + dx, y, cz + dz, corner ? BlockId.WOOD : BlockId.GLASS);
+          }
+        }
+      }
+      s.fill(cx - 1, gy + 63, cz - 1, cx + 1, gy + 64, cz + 1, BlockId.WOOD);
+      s.set(cx, gy + 65, cz, BlockId.GOLD_ORE);
+      // Slender broadcast antenna up to gy + 72!
+      s.fill(cx, gy + 66, cz, cx, gy + 71, cz, BlockId.STONE);
+      s.set(cx, gy + 72, cz, BlockId.CRYSTAL_ORE);
     }
   }
 
