@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-    <title>VOXEL-SPORE // 2.5D Pixel-Art Sandbox</title>
+    <title>VOXEL-SPORE 3D // Pixel-Art Voxel Sandbox</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Silkscreen:wght@400;700&family=JetBrains+Mono:wght@600;800&display=swap" rel="stylesheet" />
@@ -11,14 +11,16 @@
   </head>
   <body>
     <div id="app">
-      <!-- Crisp Low-Res 2.5D Pixel-Art Framebuffer Canvas -->
+      <!-- Crisp Low-Res 3D WebGL Pixel Framebuffer -->
       <canvas id="game-canvas"></canvas>
+      <!-- Crisp 2D Pixel Overlay (Crosshair, Mining Bar, Minimap) -->
+      <canvas id="overlay-canvas"></canvas>
 
       <!-- Top-Left HUD: Status, Coordinates, HP, Day/Night -->
       <div id="hud-top-left" class="hud-panel hidden">
         <div class="hud-row">
           <span class="badge-tag" id="hud-mode">SURVIVAL</span>
-          <span class="hud-title">VOXEL-SPORE</span>
+          <span class="hud-title">VOXEL-SPORE 3D</span>
           <span class="fps-pill" id="hud-fps">60 FPS</span>
         </div>
         <div class="hp-bar-wrap">
@@ -26,7 +28,7 @@
           <span class="hp-bar-text" id="hud-hp-text">HP 100 / 100</span>
         </div>
         <div class="meta-row">
-          <span id="hud-coords">X:0 Y:0 Z:3</span>
+          <span id="hud-coords">X:0 Y:7 Z:0</span>
           <span id="hud-clock">☀ 11:16</span>
         </div>
       </div>
@@ -40,16 +42,19 @@
         <button id="btn-reset" class="px-btn crimson" title="Generate New World">NEW</button>
       </div>
 
+      <!-- Center Toast -->
+      <div id="toast-banner" class="hidden"></div>
+
       <!-- Bottom Hotbar (1-9 + Tap Friendly) -->
       <div id="hud-bottom" class="hidden">
         <div class="hotbar-label" id="hud-selected-name">WOOD PLANKS</div>
         <div id="hotbar-slots" class="hotbar-grid"></div>
         <div class="controls-hint" id="desktop-hint">
-          WASD Move · SPACE Jump · LMB Mine · RMB/F Place · 1-9/Wheel Slot · E Craft
+          Click to Lock Mouse · WASD Move · SPACE Jump/Fly · LMB Mine · RMB/F Place · 1-9 Slot · E Craft
         </div>
       </div>
 
-      <!-- Mobile Touch Controls (Auto-shown on touch devices, or narrow screens) -->
+      <!-- Mobile Touch Controls (Left Thumbstick + Right Drag-Look + Action Buttons) -->
       <div id="mobile-controls" class="hidden">
         <div id="joy-zone">
           <div id="joy-base">
@@ -57,7 +62,8 @@
           </div>
         </div>
         <div id="mobile-actions">
-          <button id="btn-touch-mode" class="touch-btn mine-active">⛏ MINE</button>
+          <button id="btn-touch-mine" class="touch-btn mine-active">⛏ MINE</button>
+          <button id="btn-touch-place" class="touch-btn place-active">▣ PLACE</button>
           <button id="btn-touch-jump" class="touch-btn">▲ JUMP</button>
         </div>
       </div>
@@ -73,22 +79,22 @@
         </div>
       </div>
 
-      <!-- Title Overlay (Live 2.5D Voxel World visible behind!) -->
+      <!-- Title Overlay (Live 3D Voxel World orbiting behind!) -->
       <div id="title-overlay" class="modal-backdrop">
         <div class="title-card">
-          <div class="title-eyebrow">2.5D PIXEL-ART SPRITE-STACKED SANDBOX</div>
-          <h1 class="title-logo">VOXEL-SPORE</h1>
+          <div class="title-eyebrow">FIRST-PERSON 3D · SPRITE-STACKED PIXEL ENGINE</div>
+          <h1 class="title-logo">VOXEL-SPORE 3D</h1>
           <p class="title-sub">
-            Ultra-optimized voxel crafting, mining &amp; cyber-bioluminescent nights.
-            Built with crisp integer pixel-art rendering for 60-144 FPS on Desktop &amp; Mobile.
+            True 3D voxel mining &amp; building with Cyber-Spore 207's crisp low-res pixel framebuffer
+            and directional 3D sprite-stacked mobs. Ultra-optimized for Desktop &amp; Mobile.
           </p>
           <div class="title-actions">
-            <button id="btn-play" class="play-btn">▶ ENTER WORLD</button>
-            <button id="btn-play-creative" class="px-btn cyan big">✦ CREATIVE SANDBOX</button>
+            <button id="btn-play" class="play-btn">▶ ENTER 3D WORLD</button>
+            <button id="btn-play-creative" class="px-btn cyan big">✦ CREATIVE FLY MODE</button>
           </div>
           <div class="title-keys">
-            <span><b>Desktop:</b> WASD · SPACE Jump · LMB Mine · RMB/F Place · E Craft</span>
-            <span><b>Mobile:</b> Left Thumbstick · Tap/Hold Blocks · Toggle Mine/Place</span>
+            <span><b>Desktop:</b> Click to Look · WASD · SPACE Jump/Fly · LMB Mine · RMB/F Place · E Craft</span>
+            <span><b>Mobile:</b> Left Thumbstick · Drag Screen to Look · MINE / PLACE / JUMP Buttons</span>
           </div>
         </div>
       </div>

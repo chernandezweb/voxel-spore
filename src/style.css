@@ -51,17 +51,42 @@ html, body {
   background: var(--bg-deep);
 }
 
-#game-canvas {
+#game-canvas, #overlay-canvas {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
-  z-index: 1;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
+}
+
+#game-canvas {
+  z-index: 1;
   cursor: crosshair;
   touch-action: none;
+}
+
+#overlay-canvas {
+  z-index: 2;
+  pointer-events: none;
+}
+
+#toast-banner {
+  position: absolute;
+  top: 72px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  background: rgba(16, 23, 40, 0.94);
+  border: 2px solid var(--cyan);
+  box-shadow: var(--pixel-shadow);
+  padding: 6px 12px;
+  font-family: var(--font-display);
+  font-size: 11px;
+  color: var(--amber);
+  letter-spacing: 1px;
+  pointer-events: none;
 }
 
 .hidden {

@@ -1,33 +1,27 @@
-// VOXEL-SPORE // Fixed-Timestep 2.5D Voxel Sandbox Engine
+// VOXEL-SPORE 3D // First-Person 3D Voxel Sandbox Engine
 import {
   BLOCK_DEFS,
   BlockId,
   CRAFT_RECIPES,
   CraftRecipe,
   DroppedItem,
-  FloatingText,
-  InvSlot,
   MiningState,
   MobEntity,
   Particle,
   PlayerState,
 } from './types';
-import { VoxelWorld, WORLD_H } from './world';
-import { getVoxelAtlas, TILE_D, TILE_W, Z_STEP } from './pixelArt';
-import { renderVoxelGame } from './render';
+import { RaycastHit, VoxelWorld, WORLD_H } from './world';
+import { VoxelRenderer3D } from './renderer3d';
 import { soundEngine } from './audio';
 
-const SAVE_KEY = 'voxel_spore_save_v1';
-
-export interface TargetBlock {
-  tx: number;
-  ty: number;
-  tz: number;
-}
+const SAVE_KEY = 'voxel_spore_3d_save_v1';
 
 export class VoxelEngine {
   canvas: HTMLCanvasElement;
-  ctx: CanvasRenderingContext2D;
+  overlayCanvas: HTMLCanvasElement;
+  overlayCtx: CanvasRenderingContext2D;
+  renderer: VoxelRenderer3D;
+
   pixelW = 480;
   pixelH = 270;
   fps = 60;
@@ -37,13 +31,8 @@ export class VoxelEngine {
   mobs: MobEntity[] = [];
   drops: DroppedItem[] = [];
   particles: Particle[] = [];
-  floatingTexts: FloatingText[] = [];
 
-  camX = 0;
-  camY = 0;
-  camZ = 3;
-
-  // Game-feel trauma screen shake & hit-stop (same as Cyber-Spore 207!)
+  // Game-feel trauma shake & hit-stop
   trauma = 0;
   private traumaClock = 0;
   shakeOffsetX = 0;
@@ -52,18 +41,18 @@ export class VoxelEngine {
 
   // Day/Night cycle: 0..1 (0.25 = noon, 0.75 = midnight)
   dayTime = 0.22;
-  daySpeed = 1 / 180; // 3 minutes per full cycle
+  daySpeed = 1 / 200;
   globalTime = 0;
   running = false;
   craftingOpen = false;
-  buildMode: 'mine' | 'place' = 'mine';
+  pointerLocked = false;
 
+  hit: RaycastHit | null = null;
   mining: MiningState = { tx: 0, ty: 0, tz: 0, progress: 0, active: false };
-  target: TargetBlock | null = null;
-  placeTarget: TargetBlock | null = null;
 
   keys = new Set<string>();
-  pointer = { x: 0, y: 0, left: false, right: false, active: false };
+  actionMine = false;
+  actionPlace = false;
   joy = { dx: 0, dy: 0, active: false };
 
   private nextId = 1;
@@ -71,37 +60,41 @@ export class VoxelEngine {
   private fpsAccum = 0;
   private fpsFrames = 0;
   private hudTimer = 0;
-  private saveTimer = 4;
-  private pruneTimer = 3;
+  private saveTimer = 5;
+  private pruneTimer = 3.5;
   private mobSpawnTimer = 2.5;
   private placeCooldown = 0;
   private rafId = 0;
 
   onHudUpdate: (() => void) | null = null;
   onHotbarChange: (() => void) | null = null;
+  onToast: ((msg: string) => void) | null = null;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, overlayCanvas: HTMLCanvasElement) {
     this.canvas = canvas;
-    this.ctx = canvas.getContext('2d', { alpha: false })!;
+    this.overlayCanvas = overlayCanvas;
+    this.overlayCtx = overlayCanvas.getContext('2d')!;
+    this.renderer = new VoxelRenderer3D(canvas);
     this.world = new VoxelWorld(20742);
     this.player = this.createDefaultPlayer();
     this.loadSave();
     this.handleResize();
-    getVoxelAtlas(); // Pre-bake all 3D sprites & 2.5D block tiles once!
   }
 
   private createDefaultPlayer(): PlayerState {
-    const startZ = this.world.getGroundHeight(0, 0);
+    const startY = this.world.getGroundHeight(0, 0);
     return {
       x: 0.5,
-      y: 0.5,
-      z: startZ,
+      y: startY,
+      z: 0.5,
       vx: 0,
       vy: 0,
       vz: 0,
-      facing: Math.PI * 0.5,
+      yaw: 0.4,
+      pitch: -0.15,
       onGround: true,
       inWater: false,
+      flying: false,
       hp: 100,
       maxHp: 100,
       invuln: 0,
@@ -126,20 +119,19 @@ export class VoxelEngine {
   handleResize(): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    // Choose crisp virtual pixel scale so voxels look chunky & legible on mobile AND desktop
-    const targetScale = w < 640 ? 2.2 : w < 1024 ? 2.6 : 3.0;
-    this.pixelW = Math.max(240, Math.min(600, Math.round(w / targetScale)));
-    this.pixelH = Math.max(180, Math.min(420, Math.round(h / targetScale)));
+    // Crisp retro low-res WebGL framebuffer (ultra fast on mobile GPUs!)
+    const targetScale = w < 640 ? 2.4 : w < 1024 ? 2.6 : 2.8;
+    this.pixelW = Math.max(240, Math.min(580, Math.round(w / targetScale)));
+    this.pixelH = Math.max(180, Math.min(360, Math.round(h / targetScale)));
     this.canvas.width = this.pixelW;
     this.canvas.height = this.pixelH;
-    this.ctx.imageSmoothingEnabled = false;
+    this.overlayCanvas.width = this.pixelW;
+    this.overlayCanvas.height = this.pixelH;
+    this.overlayCtx.imageSmoothingEnabled = false;
   }
 
   start(): void {
     this.running = true;
-    this.camX = this.player.x;
-    this.camY = this.player.y;
-    this.camZ = this.player.z;
     this.lastTs = performance.now();
     if (!this.rafId) {
       this.rafId = requestAnimationFrame(this.loop);
@@ -163,16 +155,24 @@ export class VoxelEngine {
 
     if (this.running) {
       this.update(rawDt);
+    } else {
+      // Gentle showcase orbit on title screen
+      this.globalTime += rawDt;
+      this.player.yaw += rawDt * 0.14;
     }
-    renderVoxelGame(this);
+    this.renderer.render(this);
   };
 
   addTrauma(amount: number): void {
     this.trauma = Math.min(1, Math.max(this.trauma, this.trauma + amount * 0.7));
   }
 
+  rotateLook(dx: number, dy: number): void {
+    this.player.yaw += dx;
+    this.player.pitch = Math.max(-1.42, Math.min(1.42, this.player.pitch - dy));
+  }
+
   getNightFactor(): number {
-    // Smooth cosine curve: 0 at day (0.25), 1 at midnight (0.75)
     const v = 0.5 - 0.5 * Math.sin(this.dayTime * Math.PI * 2);
     return Math.max(0, Math.min(1, (v - 0.25) / 0.75));
   }
@@ -186,12 +186,13 @@ export class VoxelEngine {
 
   toggleDayNight(): void {
     this.dayTime = this.getNightFactor() > 0.4 ? 0.22 : 0.75;
-    this.spawnFloatingText(this.player.x, this.player.y, this.player.z + 1.4, this.getNightFactor() > 0.4 ? 'CYBER NIGHT' : 'DAYLIGHT', '#38e8ff');
+    this.onToast?.(this.getNightFactor() > 0.4 ? 'CYBER NIGHT' : 'DAYLIGHT');
     this.onHudUpdate?.();
   }
 
   toggleCreative(): void {
     this.player.creative = !this.player.creative;
+    this.player.flying = this.player.creative;
     if (this.player.creative) {
       this.player.hp = this.player.maxHp;
       this.player.hotbar = [
@@ -207,7 +208,7 @@ export class VoxelEngine {
       ];
       this.onHotbarChange?.();
     }
-    this.spawnFloatingText(this.player.x, this.player.y, this.player.z + 1.4, this.player.creative ? 'CREATIVE MODE' : 'SURVIVAL MODE', '#ffe066');
+    this.onToast?.(this.player.creative ? 'CREATIVE MODE (FLY ON)' : 'SURVIVAL MODE');
     this.onHudUpdate?.();
   }
 
@@ -219,8 +220,12 @@ export class VoxelEngine {
 
   triggerJump(): void {
     const p = this.player;
+    if (p.flying) {
+      p.y = Math.min(WORLD_H + 2, p.y + 0.8);
+      return;
+    }
     if (p.onGround || p.inWater) {
-      p.vz = p.inWater ? 5.2 : 6.6;
+      p.vy = p.inWater ? 5.2 : 7.6;
       p.onGround = false;
       soundEngine.playJump();
     }
@@ -230,10 +235,9 @@ export class VoxelEngine {
     this.globalTime += dt;
     this.dayTime = (this.dayTime + dt * this.daySpeed) % 1;
 
-    // Update trauma shake
-    this.trauma = Math.max(0, this.trauma - dt * 2.4);
-    this.traumaClock += dt * 32;
-    const shakeMag = this.trauma * this.trauma * 7;
+    this.trauma = Math.max(0, this.trauma - dt * 2.5);
+    this.traumaClock += dt * 34;
+    const shakeMag = this.trauma * this.trauma * 3;
     this.shakeOffsetX = Math.sin(this.traumaClock * 1.3) * shakeMag;
     this.shakeOffsetY = Math.cos(this.traumaClock * 1.7) * shakeMag;
 
@@ -245,23 +249,16 @@ export class VoxelEngine {
     if (this.placeCooldown > 0) this.placeCooldown -= dt;
 
     this.updatePlayer(dt);
-    this.updateTargeting();
+    this.updateRaycast();
     this.updateInteraction(dt);
     this.updateMobs(dt);
     this.updateDrops(dt);
     this.updateParticles(dt);
 
-    // Smooth camera follow
-    const camLerp = 1 - Math.exp(-dt * 10);
-    this.camX += (this.player.x - this.camX) * camLerp;
-    this.camY += (this.player.y - this.camY) * camLerp;
-    this.camZ += (this.player.z - this.camZ) * (1 - Math.exp(-dt * 6));
-
-    // Periodic chunk pruning & auto-save
     this.pruneTimer -= dt;
     if (this.pruneTimer <= 0) {
-      this.pruneTimer = 3.5;
-      this.world.pruneFarChunks(this.player.x, this.player.y, 5);
+      this.pruneTimer = 4;
+      this.world.pruneFarChunks(this.player.x, this.player.z, 5, key => this.renderer.evictChunk(key));
     }
 
     this.saveTimer -= dt;
@@ -285,157 +282,126 @@ export class VoxelEngine {
     if (p.invuln > 0) p.invuln -= dt;
     if (p.swingPhase > 0) p.swingPhase = Math.max(0, p.swingPhase - dt * 5);
 
-    let mx = 0;
-    let my = 0;
+    let forward = 0;
+    let strafe = 0;
     if (!this.craftingOpen) {
-      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) my -= 1;
-      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) my += 1;
-      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) mx -= 1;
-      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) mx += 1;
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) forward += 1;
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) forward -= 1;
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) strafe += 1;
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) strafe -= 1;
       if (this.joy.active) {
-        mx += this.joy.dx;
-        my += this.joy.dy;
+        forward -= this.joy.dy;
+        strafe += this.joy.dx;
       }
     }
 
-    const mag = Math.hypot(mx, my);
+    const mag = Math.hypot(forward, strafe);
     if (mag > 0.05) {
       const norm = Math.min(1, mag);
-      mx = (mx / mag) * norm;
-      my = (my / mag) * norm;
-      p.facing = Math.atan2(my, mx);
-      p.walkPhase += dt * 11 * norm;
+      forward = (forward / mag) * norm;
+      strafe = (strafe / mag) * norm;
+      p.walkPhase += dt * 10 * norm;
     }
 
-    const baseSpeed = p.inWater ? 3.2 : 5.4;
-    const stepX = mx * baseSpeed * dt;
-    const stepY = my * baseSpeed * dt;
+    const sinY = Math.sin(p.yaw);
+    const cosY = Math.cos(p.yaw);
+    const speed = p.flying ? 7.2 : p.inWater ? 3.4 : 5.4;
 
-    // Move X with auto-step up 1-block ledges (feels SO good on mobile & desktop!)
-    const nextX = p.x + stepX;
-    if (this.canMoveTo(nextX, p.y, p.z)) {
-      p.x = nextX;
-    } else if (p.onGround && this.canMoveTo(nextX, p.y, p.z + 1)) {
-      p.x = nextX;
-      p.z = Math.floor(p.z) + 1;
+    const dx = (sinY * forward + cosY * strafe) * speed * dt;
+    const dz = (-cosY * forward + sinY * strafe) * speed * dt;
+
+    // Horizontal collision with smooth 1-block auto-step!
+    if (this.canStandAt(p.x + dx, p.y, p.z)) {
+      p.x += dx;
+    } else if (p.onGround && this.canStandAt(p.x + dx, Math.floor(p.y) + 1, p.z)) {
+      p.x += dx;
+      p.y = Math.floor(p.y) + 1;
     }
 
-    const nextY = p.y + stepY;
-    if (this.canMoveTo(p.x, nextY, p.z)) {
-      p.y = nextY;
-    } else if (p.onGround && this.canMoveTo(p.x, nextY, p.z + 1)) {
-      p.y = nextY;
-      p.z = Math.floor(p.z) + 1;
+    if (this.canStandAt(p.x, p.y, p.z + dz)) {
+      p.z += dz;
+    } else if (p.onGround && this.canStandAt(p.x, Math.floor(p.y) + 1, p.z + dz)) {
+      p.z += dz;
+      p.y = Math.floor(p.y) + 1;
     }
 
-    // Gravity & ground landing
-    const footTx = Math.floor(p.x);
-    const footTy = Math.floor(p.y);
-    const groundH = this.world.getGroundHeight(footTx, footTy);
-    const blockAtFeet = this.world.getBlock(footTx, footTy, Math.floor(p.z));
-    p.inWater = blockAtFeet === BlockId.WATER;
+    const footBlock = this.world.getBlock(Math.floor(p.x), Math.floor(p.y + 0.2), Math.floor(p.z));
+    p.inWater = footBlock === BlockId.WATER;
 
-    p.vz -= (p.inWater ? 9 : 19) * dt;
-    p.z += p.vz * dt;
-
-    if (p.z <= groundH) {
-      p.z = groundH;
-      p.vz = 0;
-      p.onGround = true;
-    } else {
+    if (p.flying) {
+      let dy = 0;
+      if (this.keys.has('Space')) dy += 5.8 * dt;
+      if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')) dy -= 5.8 * dt;
+      if (dy !== 0 && this.canStandAt(p.x, p.y + dy, p.z)) {
+        p.y = Math.max(1, Math.min(WORLD_H + 3, p.y + dy));
+      }
+      p.vy = 0;
       p.onGround = false;
+    } else {
+      if (this.keys.has('Space') && (p.onGround || p.inWater)) {
+        this.triggerJump();
+      }
+      p.vy -= (p.inWater ? 11 : 22) * dt;
+      const nextY = p.y + p.vy * dt;
+      if (p.vy < 0) {
+        if (!this.canStandAt(p.x, nextY, p.z)) {
+          p.y = Math.floor(p.y);
+          p.vy = 0;
+          p.onGround = true;
+        } else {
+          p.y = nextY;
+          p.onGround = false;
+        }
+      } else {
+        if (!this.canStandAt(p.x, nextY, p.z)) {
+          p.vy = 0;
+        } else {
+          p.y = nextY;
+        }
+        p.onGround = false;
+      }
     }
 
-    if (p.z > WORLD_H + 1) p.z = WORLD_H + 1;
+    if (p.y < 1) {
+      p.y = this.world.getGroundHeight(Math.floor(p.x), Math.floor(p.z));
+      p.vy = 0;
+    }
 
-    // Slow natural HP regen
     if (p.hp < p.maxHp) {
       p.hp = Math.min(p.maxHp, p.hp + dt * 1.5);
     }
   }
 
-  private canMoveTo(wx: number, wy: number, wz: number): boolean {
+  private canStandAt(wx: number, wy: number, wz: number): boolean {
     const r = 0.28;
-    const zCheck = Math.floor(wz + 0.05);
+    const minY = Math.floor(wy + 0.02);
+    const maxY = Math.floor(wy + 1.65);
     const corners: [number, number][] = [
-      [wx - r, wy - r],
-      [wx + r, wy - r],
-      [wx - r, wy + r],
-      [wx + r, wy + r],
+      [wx - r, wz - r],
+      [wx + r, wz - r],
+      [wx - r, wz + r],
+      [wx + r, wz + r],
     ];
-    for (const [cx, cy] of corners) {
-      const tx = Math.floor(cx);
-      const ty = Math.floor(cy);
-      if (this.world.isSolidAt(tx, ty, zCheck)) return false;
-      if (this.world.isSolidAt(tx, ty, zCheck + 1)) return false;
+    for (let y = minY; y <= maxY; y++) {
+      for (const [cx, cz] of corners) {
+        if (this.world.isSolidAt(Math.floor(cx), y, Math.floor(cz))) {
+          return false;
+        }
+      }
     }
     return true;
   }
 
-  /** Converts screen pointer into exact 2.5D voxel under cursor/finger */
-  private updateTargeting(): void {
+  private updateRaycast(): void {
     const p = this.player;
-    const camPxX = Math.round(this.camX * TILE_W - this.pixelW * 0.5);
-    const camPxY = Math.round(this.camY * TILE_D - this.camZ * Z_STEP - this.pixelH * 0.5);
-
-    let best: TargetBlock | null = null;
-
-    if (this.pointer.active) {
-      const rect = this.canvas.getBoundingClientRect();
-      const px = ((this.pointer.x - rect.left) / Math.max(1, rect.width)) * this.pixelW;
-      const py = ((this.pointer.y - rect.top) / Math.max(1, rect.height)) * this.pixelH;
-
-      // Scan columns near player (within 5 tiles) front-to-back, top-to-bottom for pixel-accurate picking!
-      const ptx = Math.floor(p.x);
-      const pty = Math.floor(p.y);
-      const range = 5;
-
-      outer: for (let ty = pty + range; ty >= pty - range; ty--) {
-        for (let tx = ptx - range; tx <= ptx + range; tx++) {
-          const bx = tx * TILE_W - camPxX;
-          if (px < bx || px >= bx + TILE_W) continue;
-          const topZ = this.world.getTopZ(tx, ty);
-          for (let z = topZ; z >= 1; z--) {
-            const b = this.world.getBlock(tx, ty, z);
-            if (b === BlockId.AIR || b === BlockId.WATER) continue;
-            const by = ty * TILE_D - z * Z_STEP - camPxY;
-            if (py >= by && py < by + TILE_D + Z_STEP) {
-              if (Math.hypot(tx + 0.5 - p.x, ty + 0.5 - p.y) <= 4.6) {
-                best = { tx, ty, tz: z };
-                break outer;
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // Fallback: target block directly in front of player (great for keyboard/gamepad/mobile!)
-    if (!best) {
-      const ftx = Math.floor(p.x + Math.cos(p.facing) * 1.15);
-      const fty = Math.floor(p.y + Math.sin(p.facing) * 1.15);
-      const topZ = this.world.getTopZ(ftx, fty);
-      if (topZ >= 1) {
-        best = { tx: ftx, ty: fty, tz: topZ };
-      }
-    }
-
-    this.target = best;
-
-    // Placement target sits directly on top of the targeted block (if within WORLD_H)
-    if (best && best.tz + 1 < WORLD_H) {
-      const ptx = best.tx;
-      const pty = best.ty;
-      const ptz = best.tz + 1;
-      const bAbove = this.world.getBlock(ptx, pty, ptz);
-      if (bAbove === BlockId.AIR || bAbove === BlockId.WATER) {
-        this.placeTarget = { tx: ptx, ty: pty, tz: ptz };
-      } else {
-        this.placeTarget = null;
-      }
-    } else {
-      this.placeTarget = null;
-    }
+    const eyeX = p.x;
+    const eyeY = p.y + 1.52;
+    const eyeZ = p.z;
+    const cp = Math.cos(p.pitch);
+    const dx = Math.sin(p.yaw) * cp;
+    const dy = Math.sin(p.pitch);
+    const dz = -Math.cos(p.yaw) * cp;
+    this.hit = this.world.raycast(eyeX, eyeY, eyeZ, dx, dy, dz, 5.5);
   }
 
   private updateInteraction(dt: number): void {
@@ -444,31 +410,42 @@ export class VoxelEngine {
       return;
     }
 
-    const wantMine = (this.pointer.left && this.buildMode === 'mine') || this.keys.has('KeyJ');
-    const wantPlace = (this.pointer.right || (this.pointer.left && this.buildMode === 'place') || this.keys.has('KeyF'));
+    const wantMine = this.actionMine || this.keys.has('KeyJ');
+    const wantPlace = this.actionPlace || this.keys.has('KeyF');
 
-    // Check if clicking/tapping directly on a mob to attack it!
-    if (wantMine && this.target && this.player.swingPhase <= 0.05) {
+    // Attack mob in front of crosshair if clicking mine
+    if (wantMine && this.player.swingPhase <= 0.05) {
+      const p = this.player;
+      const cp = Math.cos(p.pitch);
+      const fx = Math.sin(p.yaw) * cp;
+      const fy = Math.sin(p.pitch);
+      const fz = -Math.cos(p.yaw) * cp;
+
       for (const m of this.mobs) {
-        const distToTarget = Math.hypot(m.x - (this.target.tx + 0.5), m.y - (this.target.ty + 0.5));
-        const distToPlayer = Math.hypot(m.x - this.player.x, m.y - this.player.y);
-        if (distToTarget < 1.2 && distToPlayer < 3.6) {
+        const vx = m.x - p.x;
+        const vy = m.y + 0.55 - (p.y + 1.52);
+        const vz = m.z - p.z;
+        const dist = Math.hypot(vx, vy, vz);
+        if (dist > 4.0) continue;
+        const dot = (vx * fx + vy * fy + vz * fz) / Math.max(0.01, dist);
+        if (dot > 0.90) {
           this.damageMob(m, 25);
-          this.player.swingPhase = 1;
+          p.swingPhase = 1;
           return;
         }
       }
     }
 
-    if (wantPlace && this.placeTarget && this.placeCooldown <= 0) {
-      this.tryPlaceBlock(this.placeTarget);
+    // Place block on the EXACT aimed 3D face (hit + normal)!
+    if (wantPlace && this.hit && this.placeCooldown <= 0) {
+      this.tryPlaceBlock(this.hit);
       this.placeCooldown = 0.22;
       this.mining.active = false;
       return;
     }
 
-    if (wantMine && this.target) {
-      const { tx, ty, tz } = this.target;
+    if (wantMine && this.hit) {
+      const { tx, ty, tz } = this.hit;
       const b = this.world.getBlock(tx, ty, tz);
       const def = BLOCK_DEFS[b];
       if (!def || def.hardness === Infinity || b === BlockId.AIR) {
@@ -480,16 +457,13 @@ export class VoxelEngine {
         this.mining = { tx, ty, tz, progress: 0, active: true };
       }
 
-      const speed = this.player.creative ? 15 : 1 / Math.max(0.08, def.hardness);
+      const speed = this.player.creative ? 18 : 1 / Math.max(0.08, def.hardness);
       this.mining.progress += dt * speed;
-      this.player.facing = Math.atan2(ty + 0.5 - this.player.y, tx + 0.5 - this.player.x);
       if (this.player.swingPhase <= 0.1) this.player.swingPhase = 1;
-
       soundEngine.playMineTick(def.sound);
 
-      // Tiny chip particles while mining
       if (Math.random() < 0.35) {
-        this.spawnBlockParticles(tx + 0.5, ty + 0.5, tz + 0.6, def.topColor, 2);
+        this.spawnBlockParticles(tx + 0.5, ty + 0.5, tz + 0.5, def.topColor, 2);
       }
 
       if (this.mining.progress >= 1) {
@@ -509,8 +483,7 @@ export class VoxelEngine {
     const def = BLOCK_DEFS[b];
 
     this.world.setBlock(tx, ty, tz, BlockId.AIR, true);
-    this.spawnBlockParticles(tx + 0.5, ty + 0.5, tz + 0.5, def.topColor, 9);
-    this.spawnBlockParticles(tx + 0.5, ty + 0.5, tz + 0.4, def.sideColor, 5);
+    this.spawnBlockParticles(tx + 0.5, ty + 0.5, tz + 0.5, def.topColor, 8);
     this.addTrauma(0.24);
 
     if (b === BlockId.TNT) {
@@ -525,11 +498,11 @@ export class VoxelEngine {
         id: this.nextId++,
         block: def.drop,
         x: tx + 0.5,
-        y: ty + 0.5,
-        z: tz + 0.35,
-        vx: (Math.random() - 0.5) * 1.8,
-        vy: (Math.random() - 0.5) * 1.8,
-        vz: 3.4,
+        y: ty + 0.3,
+        z: tz + 0.5,
+        vx: (Math.random() - 0.5) * 1.6,
+        vy: 3.2,
+        vz: (Math.random() - 0.5) * 1.6,
         age: 0,
       });
     }
@@ -541,14 +514,14 @@ export class VoxelEngine {
     this.hitStopTimer = 0.045;
 
     const r = 2;
-    for (let dz = -1; dz <= 2; dz++) {
-      for (let dy = -r; dy <= r; dy++) {
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dz = -r; dz <= r; dz++) {
         for (let dx = -r; dx <= r; dx++) {
           if (dx * dx + dy * dy + dz * dz > r * r + 1) continue;
           const bx = cx + dx;
           const by = cy + dy;
           const bz = cz + dz;
-          if (bz <= 0 || bz >= WORLD_H) continue;
+          if (by <= 0 || by >= WORLD_H) continue;
           const nb = this.world.getBlock(bx, by, bz);
           if (nb === BlockId.AIR || nb === BlockId.BEDROCK) continue;
           if (nb === BlockId.TNT) {
@@ -556,16 +529,16 @@ export class VoxelEngine {
             this.detonateTNT(bx, by, bz);
           } else {
             this.world.setBlock(bx, by, bz, BlockId.AIR, true);
-            if (Math.random() < 0.45 && BLOCK_DEFS[nb].drop !== BlockId.AIR) {
+            if (Math.random() < 0.4 && BLOCK_DEFS[nb].drop !== BlockId.AIR) {
               this.drops.push({
                 id: this.nextId++,
                 block: BLOCK_DEFS[nb].drop,
                 x: bx + 0.5,
-                y: by + 0.5,
-                z: bz + 0.4,
-                vx: (Math.random() - 0.5) * 3,
-                vy: (Math.random() - 0.5) * 3,
-                vz: 4.5,
+                y: by + 0.3,
+                z: bz + 0.5,
+                vx: (Math.random() - 0.5) * 2.5,
+                vy: 4.0,
+                vz: (Math.random() - 0.5) * 2.5,
                 age: 0,
               });
             }
@@ -574,29 +547,38 @@ export class VoxelEngine {
       }
     }
 
-    this.spawnBlockParticles(cx + 0.5, cy + 0.5, cz + 0.5, '#ffe066', 18);
-    this.spawnBlockParticles(cx + 0.5, cy + 0.5, cz + 0.5, '#ff4455', 14);
-    this.spawnFloatingText(cx + 0.5, cy + 0.5, cz + 1.5, 'BOOM!', '#ffe066');
+    this.spawnBlockParticles(cx + 0.5, cy + 0.5, cz + 0.5, '#ffe066', 16);
+    this.onToast?.('BOOM!');
   }
 
-  private tryPlaceBlock(t: TargetBlock): void {
+  private tryPlaceBlock(h: RaycastHit): void {
     const slot = this.player.hotbar[this.player.selectedSlot];
     if (!slot || slot.count <= 0) return;
 
-    // Prevent trapping player inside a solid block
-    if (
-      BLOCK_DEFS[slot.block].solid &&
-      Math.floor(this.player.x) === t.tx &&
-      Math.floor(this.player.y) === t.ty &&
-      Math.abs(this.player.z - t.tz) < 1.1
-    ) {
-      return;
+    const px = h.tx + h.nx;
+    const py = h.ty + h.ny;
+    const pz = h.tz + h.nz;
+    if (py <= 0 || py >= WORLD_H) return;
+
+    const existing = this.world.getBlock(px, py, pz);
+    if (existing !== BlockId.AIR && existing !== BlockId.WATER) return;
+
+    // Prevent placing a solid block directly inside the player's body
+    if (BLOCK_DEFS[slot.block].solid) {
+      const p = this.player;
+      if (
+        Math.abs(p.x - (px + 0.5)) < 0.72 &&
+        Math.abs(p.z - (pz + 0.5)) < 0.72 &&
+        py >= Math.floor(p.y) &&
+        py <= Math.floor(p.y + 1.65)
+      ) {
+        return;
+      }
     }
 
-    this.world.setBlock(t.tx, t.ty, t.tz, slot.block, true);
+    this.world.setBlock(px, py, pz, slot.block, true);
     this.player.swingPhase = 1;
     soundEngine.playPlace();
-    this.spawnBlockParticles(t.tx + 0.5, t.ty + 0.5, t.tz + 0.5, BLOCK_DEFS[slot.block].topColor, 4);
 
     if (!this.player.creative) {
       slot.count--;
@@ -608,7 +590,6 @@ export class VoxelEngine {
   }
 
   addItem(block: BlockId, count: number): boolean {
-    // Stack into existing slot first
     for (const s of this.player.hotbar) {
       if (s && s.block === block && s.count < 99) {
         s.count = Math.min(99, s.count + count);
@@ -616,7 +597,6 @@ export class VoxelEngine {
         return true;
       }
     }
-    // Otherwise fill first empty slot
     for (let i = 0; i < this.player.hotbar.length; i++) {
       if (!this.player.hotbar[i]) {
         this.player.hotbar[i] = { block, count: Math.min(99, count) };
@@ -661,13 +641,7 @@ export class VoxelEngine {
 
     this.addItem(recipe.result, recipe.count);
     soundEngine.playCraft();
-    this.spawnFloatingText(
-      this.player.x,
-      this.player.y,
-      this.player.z + 1.5,
-      `+${recipe.count} ${BLOCK_DEFS[recipe.result].name.toUpperCase()}`,
-      '#22e58a'
-    );
+    this.onToast?.(`CRAFTED +${recipe.count} ${BLOCK_DEFS[recipe.result].name.toUpperCase()}`);
     this.onHotbarChange?.();
     return true;
   }
@@ -676,18 +650,17 @@ export class VoxelEngine {
     const p = this.player;
     const night = this.getNightFactor();
 
-    // Maintain a lively but lightweight cap of 8 nearby mobs (ultra mobile-friendly!)
     this.mobSpawnTimer -= dt;
     if (this.mobSpawnTimer <= 0 && this.mobs.length < 8) {
       this.mobSpawnTimer = 3.5;
       const ang = Math.random() * Math.PI * 2;
-      const dist = 9 + Math.random() * 8;
+      const dist = 10 + Math.random() * 10;
       const sx = p.x + Math.cos(ang) * dist;
-      const sy = p.y + Math.sin(ang) * dist;
+      const sz = p.z + Math.sin(ang) * dist;
       const tx = Math.floor(sx);
-      const ty = Math.floor(sy);
-      const topZ = this.world.getTopZ(tx, ty);
-      const topB = this.world.getBlock(tx, ty, topZ);
+      const tz = Math.floor(sz);
+      const topY = this.world.getTopY(tx, tz);
+      const topB = this.world.getBlock(tx, topY, tz);
       if (topB !== BlockId.WATER && topB !== BlockId.AIR) {
         const isNightMob = night > 0.45 && Math.random() < 0.7;
         const kind: MobEntity['kind'] = isNightMob ? 'sporeling' : Math.random() < 0.25 ? 'golem' : 'slime';
@@ -695,8 +668,8 @@ export class VoxelEngine {
           id: this.nextId++,
           kind,
           x: sx,
-          y: sy,
-          z: topZ + 1,
+          y: topY + 1,
+          z: sz,
           vx: 0,
           vy: 0,
           vz: 0,
@@ -715,19 +688,18 @@ export class VoxelEngine {
       const m = this.mobs[i];
       if (m.hitFlash > 0) m.hitFlash -= dt;
 
-      const dist = Math.hypot(m.x - p.x, m.y - p.y);
-      if (dist > 28) {
+      const dist = Math.hypot(m.x - p.x, m.z - p.z);
+      if (dist > 34) {
         this.mobs.splice(i, 1);
         continue;
       }
 
       m.aiTimer -= dt;
-      if (m.hostile && dist < 10 && !p.creative) {
-        // Chase player
-        m.facing = Math.atan2(p.y - m.y, p.x - m.x);
+      if (m.hostile && dist < 12 && !p.creative) {
+        m.facing = Math.atan2(p.z - m.z, p.x - m.x);
         const spd = 2.6;
         m.vx = Math.cos(m.facing) * spd;
-        m.vy = Math.sin(m.facing) * spd;
+        m.vz = Math.sin(m.facing) * spd;
         m.hopPhase += dt * 9;
       } else if (m.aiTimer <= 0) {
         m.aiTimer = 1.5 + Math.random() * 2.5;
@@ -735,44 +707,41 @@ export class VoxelEngine {
           m.facing = Math.random() * Math.PI * 2;
           const spd = m.kind === 'golem' ? 1.1 : 1.7;
           m.vx = Math.cos(m.facing) * spd;
-          m.vy = Math.sin(m.facing) * spd;
+          m.vz = Math.sin(m.facing) * spd;
         } else {
           m.vx = 0;
-          m.vy = 0;
+          m.vz = 0;
         }
       }
 
-      if (Math.hypot(m.vx, m.vy) > 0.2) {
+      if (Math.hypot(m.vx, m.vz) > 0.2) {
         m.hopPhase += dt * 7;
         const nx = m.x + m.vx * dt;
-        const ny = m.y + m.vy * dt;
+        const nz = m.z + m.vz * dt;
         const ntx = Math.floor(nx);
-        const nty = Math.floor(ny);
-        const gh = this.world.getGroundHeight(ntx, nty);
-        if (Math.abs(gh - m.z) <= 1.1 && this.world.getBlock(ntx, nty, gh - 1) !== BlockId.WATER) {
+        const ntz = Math.floor(nz);
+        const gh = this.world.getGroundHeight(ntx, ntz);
+        if (Math.abs(gh - m.y) <= 1.1 && this.world.getBlock(ntx, gh - 1, ntz) !== BlockId.WATER) {
           m.x = nx;
-          m.y = ny;
-          m.z = gh;
+          m.z = nz;
+          m.y = gh;
         } else {
           m.vx *= -0.5;
-          m.vy *= -0.5;
+          m.vz *= -0.5;
         }
       }
 
-      // Hostile touch damage
-      if (m.hostile && !p.creative && p.invuln <= 0 && dist < 0.85 && Math.abs(m.z - p.z) < 1.2) {
+      if (m.hostile && !p.creative && p.invuln <= 0 && dist < 1.0 && Math.abs(m.y - p.y) < 1.5) {
         p.hp = Math.max(0, p.hp - 12);
         p.invuln = 0.85;
         this.addTrauma(0.5);
         soundEngine.playHit();
-        this.spawnFloatingText(p.x, p.y, p.z + 1.5, '-12 HP', '#ff4466');
         if (p.hp <= 0) {
-          // Respawn cleanly at spawn clearing
           p.hp = p.maxHp;
           p.x = 0.5;
-          p.y = 0.5;
-          p.z = this.world.getGroundHeight(0, 0);
-          this.spawnFloatingText(p.x, p.y, p.z + 1.6, 'RESPAWNED!', '#38e8ff');
+          p.z = 0.5;
+          p.y = this.world.getGroundHeight(0, 0);
+          this.onToast?.('RESPAWNED AT SPAWN');
         }
       }
     }
@@ -783,22 +752,22 @@ export class VoxelEngine {
     m.hitFlash = 0.14;
     soundEngine.playHit();
     this.addTrauma(0.28);
-    this.spawnBlockParticles(m.x, m.y, m.z + 0.5, m.kind === 'slime' ? '#22e58a' : '#ff4466', 6);
-    this.spawnFloatingText(m.x, m.y, m.z + 1.2, `-${dmg}`, '#ffe066');
+    this.spawnBlockParticles(m.x, m.y + 0.5, m.z, m.kind === 'slime' ? '#22e58a' : '#ff4466', 6);
 
     if (m.hp <= 0) {
       const idx = this.mobs.indexOf(m);
       if (idx >= 0) this.mobs.splice(idx, 1);
-      const dropBlock = m.kind === 'golem' ? BlockId.GOLD_ORE : m.kind === 'sporeling' ? BlockId.CRYSTAL_ORE : BlockId.SPORE_GRASS;
+      const dropBlock =
+        m.kind === 'golem' ? BlockId.GOLD_ORE : m.kind === 'sporeling' ? BlockId.CRYSTAL_ORE : BlockId.SPORE_GRASS;
       this.drops.push({
         id: this.nextId++,
         block: dropBlock,
         x: m.x,
-        y: m.y,
-        z: m.z + 0.4,
-        vx: (Math.random() - 0.5) * 2,
-        vy: (Math.random() - 0.5) * 2,
-        vz: 3.8,
+        y: m.y + 0.4,
+        z: m.z,
+        vx: (Math.random() - 0.5) * 1.8,
+        vy: 3.6,
+        vz: (Math.random() - 0.5) * 1.8,
         age: 0,
       });
     }
@@ -814,31 +783,31 @@ export class VoxelEngine {
         continue;
       }
 
-      d.vz -= 16 * dt;
+      d.vy -= 16 * dt;
       d.x += d.vx * dt;
       d.y += d.vy * dt;
       d.z += d.vz * dt;
       d.vx *= 0.9;
-      d.vy *= 0.9;
+      d.vz *= 0.9;
 
-      const gh = this.world.getGroundHeight(Math.floor(d.x), Math.floor(d.y));
-      if (d.z < gh) {
-        d.z = gh;
-        d.vz = 0;
+      const gh = this.world.getGroundHeight(Math.floor(d.x), Math.floor(d.z));
+      if (d.y < gh) {
+        d.y = gh;
+        d.vy = 0;
       }
 
-      // Magnet pull toward player
       const dx = p.x - d.x;
-      const dy = p.y - d.y;
-      const dist = Math.hypot(dx, dy);
-      if (d.age > 0.25 && dist < 2.2) {
+      const dy = p.y + 0.7 - d.y;
+      const dz = p.z - d.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (d.age > 0.25 && dist < 2.6) {
         d.x += (dx / Math.max(0.1, dist)) * dt * 6.5;
         d.y += (dy / Math.max(0.1, dist)) * dt * 6.5;
+        d.z += (dz / Math.max(0.1, dist)) * dt * 6.5;
       }
-      if (d.age > 0.25 && dist < 0.65) {
+      if (d.age > 0.25 && dist < 0.85) {
         if (this.addItem(d.block, 1)) {
           soundEngine.playPickup();
-          this.spawnFloatingText(d.x, d.y, d.z + 0.8, `+1 ${BLOCK_DEFS[d.block].name}`, '#38e8ff');
           this.drops.splice(i, 1);
         }
       }
@@ -847,24 +816,20 @@ export class VoxelEngine {
 
   private spawnBlockParticles(x: number, y: number, z: number, color: string, count: number): void {
     for (let i = 0; i < count; i++) {
-      if (this.particles.length > 90) this.particles.shift();
+      if (this.particles.length > 70) this.particles.shift();
       this.particles.push({
         x,
         y,
         z,
-        vx: (Math.random() - 0.5) * 4.2,
-        vy: (Math.random() - 0.5) * 4.2,
-        vz: 1.8 + Math.random() * 3.2,
+        vx: (Math.random() - 0.5) * 4,
+        vy: 1.8 + Math.random() * 3,
+        vz: (Math.random() - 0.5) * 4,
         color,
         size: Math.random() < 0.5 ? 2 : 3,
         life: 0.35 + Math.random() * 0.25,
         maxLife: 0.6,
       });
     }
-  }
-
-  spawnFloatingText(x: number, y: number, z: number, text: string, color: string): void {
-    this.floatingTexts.push({ x, y, z, text, color, life: 0.9, maxLife: 0.9 });
   }
 
   private updateParticles(dt: number): void {
@@ -875,17 +840,10 @@ export class VoxelEngine {
         this.particles.splice(i, 1);
         continue;
       }
-      pt.vz -= 14 * dt;
+      pt.vy -= 14 * dt;
       pt.x += pt.vx * dt;
-      pt.y += pt.vy * dt;
-      pt.z = Math.max(0.5, pt.z + pt.vz * dt);
-    }
-
-    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
-      const ft = this.floatingTexts[i];
-      ft.life -= dt;
-      ft.z += dt * 0.9;
-      if (ft.life <= 0) this.floatingTexts.splice(i, 1);
+      pt.y = Math.max(0.5, pt.y + pt.vy * dt);
+      pt.z += pt.vz * dt;
     }
   }
 
@@ -898,6 +856,8 @@ export class VoxelEngine {
           x: this.player.x,
           y: this.player.y,
           z: this.player.z,
+          yaw: this.player.yaw,
+          pitch: this.player.pitch,
           hp: this.player.hp,
           creative: this.player.creative,
           hotbar: this.player.hotbar,
@@ -906,7 +866,7 @@ export class VoxelEngine {
       };
       localStorage.setItem(SAVE_KEY, JSON.stringify(data));
     } catch {
-      // ignore storage quota errors
+      // ignore storage errors
     }
   }
 
@@ -921,10 +881,13 @@ export class VoxelEngine {
       }
       if (data.player) {
         this.player.x = data.player.x ?? 0.5;
-        this.player.y = data.player.y ?? 0.5;
-        this.player.z = data.player.z ?? this.world.getGroundHeight(0, 0);
+        this.player.z = data.player.z ?? 0.5;
+        this.player.y = data.player.y ?? this.world.getGroundHeight(Math.floor(this.player.x), Math.floor(this.player.z));
+        this.player.yaw = data.player.yaw ?? 0.4;
+        this.player.pitch = data.player.pitch ?? -0.15;
         this.player.hp = data.player.hp ?? 100;
         this.player.creative = !!data.player.creative;
+        this.player.flying = this.player.creative;
         if (Array.isArray(data.player.hotbar)) {
           this.player.hotbar = data.player.hotbar;
         }
@@ -939,15 +902,13 @@ export class VoxelEngine {
     localStorage.removeItem(SAVE_KEY);
     const newSeed = Math.floor(Math.random() * 900000) + 10000;
     this.world = new VoxelWorld(newSeed);
+    this.renderer.clearAllMeshes();
     this.mobs = [];
     this.drops = [];
     this.particles = [];
     this.player = this.createDefaultPlayer();
-    this.camX = this.player.x;
-    this.camY = this.player.y;
-    this.camZ = this.player.z;
     this.dayTime = 0.22;
-    this.spawnFloatingText(this.player.x, this.player.y, this.player.z + 1.5, 'NEW WORLD!', '#38e8ff');
+    this.onToast?.('NEW 3D WORLD GENERATED!');
     this.onHotbarChange?.();
     this.onHudUpdate?.();
   }

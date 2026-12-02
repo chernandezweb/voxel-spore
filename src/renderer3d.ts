@@ -1,0 +1,738 @@
+// VOXEL-SPORE 3D // Ultra-Optimized Raw WebGL 1.0 Pixel-Art Voxel & Sprite-Stacked Billboard Renderer
+// ZERO Three.js bloat — pure culled chunk meshing, baked voxel AO, nearest-neighbor low-res framebuffer,
+// and Cyber-Spore 207 directional 3D sprite-stacked billboards!
+import { BLOCK_DEFS, BlockId } from './types';
+import { Chunk, CHUNK_SIZE, VoxelWorld, WORLD_H } from './world';
+import { getVoxelAtlas3D, UVRect, VoxelAtlas3D } from './pixelArt';
+import type { VoxelEngine } from './engine';
+
+const VERT_SRC = `
+attribute vec3 aPos;
+attribute vec2 aUV;
+attribute float aLight;
+attribute float aEmissive;
+
+uniform mat4 uVP;
+uniform vec3 uCamPos;
+
+varying vec2 vUV;
+varying float vLight;
+varying float vEmissive;
+varying float vDist;
+
+void main() {
+  vUV = aUV;
+  vLight = aLight;
+  vEmissive = aEmissive;
+  vec3 d = aPos - uCamPos;
+  vDist = length(d);
+  gl_Position = uVP * vec4(aPos, 1.0);
+}
+`;
+
+const FRAG_SRC = `
+precision mediump float;
+uniform sampler2D uTex;
+uniform vec3 uFogColor;
+uniform float uAmbient;
+uniform float uFogStart;
+uniform float uFogEnd;
+
+varying vec2 vUV;
+varying float vLight;
+varying float vEmissive;
+varying float vDist;
+
+void main() {
+  vec4 tex = texture2D(uTex, vUV);
+  if (tex.a < 0.15) discard;
+  float lit = mix(vLight * uAmbient, 1.08, vEmissive);
+  // Subtle player-lantern proximity boost at night
+  float torchBoost = max(0.0, 1.0 - vDist / 9.0) * (1.0 - uAmbient) * 0.55;
+  vec3 col = tex.rgb * min(1.18, lit + torchBoost);
+  float fog = clamp((vDist - uFogStart) / max(1.0, uFogEnd - uFogStart), 0.0, 1.0);
+  gl_FragColor = vec4(mix(col, uFogColor, fog * fog), tex.a);
+}
+`;
+
+const LINE_VERT_SRC = `
+attribute vec3 aPos;
+uniform mat4 uVP;
+void main() {
+  gl_Position = uVP * vec4(aPos, 1.0);
+}
+`;
+
+const LINE_FRAG_SRC = `
+precision mediump float;
+uniform vec4 uColor;
+void main() {
+  gl_FragColor = uColor;
+}
+`;
+
+interface ChunkMesh {
+  opaqueBuf: WebGLBuffer | null;
+  opaqueVerts: number;
+  transBuf: WebGLBuffer | null;
+  transVerts: number;
+  torches: number[]; // [x, y, z, ...]
+}
+
+function compileShader(gl: WebGLRenderingContext, type: number, src: string): WebGLShader {
+  const s = gl.createShader(type)!;
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    throw new Error(gl.getShaderInfoLog(s) || 'Shader compile failed');
+  }
+  return s;
+}
+
+function createProgram(gl: WebGLRenderingContext, vs: string, fs: string): WebGLProgram {
+  const p = gl.createProgram()!;
+  gl.attachShader(p, compileShader(gl, gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, compileShader(gl, gl.FRAGMENT_SHADER, fs));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    throw new Error(gl.getProgramInfoLog(p) || 'Program link failed');
+  }
+  return p;
+}
+
+function uploadPixelTexture(gl: WebGLRenderingContext, canvas: HTMLCanvasElement): WebGLTexture {
+  const tex = gl.createTexture()!;
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+  return tex;
+}
+
+function makePerspective(fovRad: number, aspect: number, near: number, far: number): Float32Array {
+  const f = 1 / Math.tan(fovRad * 0.5);
+  const nf = 1 / (near - far);
+  const m = new Float32Array(16);
+  m[0] = f / aspect;
+  m[5] = f;
+  m[10] = (far + near) * nf;
+  m[11] = -1;
+  m[14] = 2 * far * near * nf;
+  return m;
+}
+
+function makeViewMatrix(ex: number, ey: number, ez: number, yaw: number, pitch: number): Float32Array {
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+
+  // Forward look vector
+  const fx = sy * cp;
+  const fy = sp;
+  const fz = -cy * cp;
+
+  // Right vector = normalize(cross(forward, worldUp))
+  const rx = cy;
+  const ry = 0;
+  const rz = sy;
+
+  // Camera Up = cross(right, forward)
+  const ux = ry * fz - rz * fy;
+  const uy = rz * fx - rx * fz;
+  const uz = rx * fy - ry * fx;
+
+  const m = new Float32Array(16);
+  m[0] = rx;  m[4] = ry;  m[8] = rz;   m[12] = -(rx * ex + ry * ey + rz * ez);
+  m[1] = ux;  m[5] = uy;  m[9] = uz;   m[13] = -(ux * ex + uy * ey + uz * ez);
+  m[2] = -fx; m[6] = -fy; m[10] = -fz; m[14] = (fx * ex + fy * ey + fz * ez);
+  m[3] = 0;   m[7] = 0;   m[11] = 0;   m[15] = 1;
+  return m;
+}
+
+function mulMat4(a: Float32Array, b: Float32Array): Float32Array {
+  const out = new Float32Array(16);
+  for (let c = 0; c < 4; c++) {
+    for (let r = 0; r < 4; r++) {
+      out[c * 4 + r] =
+        a[0 * 4 + r] * b[c * 4 + 0] +
+        a[1 * 4 + r] * b[c * 4 + 1] +
+        a[2 * 4 + r] * b[c * 4 + 2] +
+        a[3 * 4 + r] * b[c * 4 + 3];
+    }
+  }
+  return out;
+}
+
+export class VoxelRenderer3D {
+  gl: WebGLRenderingContext;
+  atlas: VoxelAtlas3D;
+  private prog: WebGLProgram;
+  private lineProg: WebGLProgram;
+  private blockTex: WebGLTexture;
+  private spriteTex: WebGLTexture;
+  private dynBuf: WebGLBuffer;
+  private lineBuf: WebGLBuffer;
+  private meshes = new Map<string, ChunkMesh>();
+
+  // Uniform & attribute locations
+  private aPos: number;
+  private aUV: number;
+  private aLight: number;
+  private aEmissive: number;
+  private uVP: WebGLUniformLocation;
+  private uCamPos: WebGLUniformLocation;
+  private uFogColor: WebGLUniformLocation;
+  private uAmbient: WebGLUniformLocation;
+  private uFogStart: WebGLUniformLocation;
+  private uFogEnd: WebGLUniformLocation;
+  private uTex: WebGLUniformLocation;
+
+  private lineAPos: number;
+  private lineUVP: WebGLUniformLocation;
+  private lineUColor: WebGLUniformLocation;
+
+  constructor(canvas: HTMLCanvasElement) {
+    const gl = canvas.getContext('webgl', {
+      alpha: false,
+      antialias: false,
+      depth: true,
+      powerPreference: 'high-performance',
+    });
+    if (!gl) throw new Error('WebGL not supported');
+    this.gl = gl;
+    this.atlas = getVoxelAtlas3D();
+
+    this.prog = createProgram(gl, VERT_SRC, FRAG_SRC);
+    this.lineProg = createProgram(gl, LINE_VERT_SRC, LINE_FRAG_SRC);
+
+    this.aPos = gl.getAttribLocation(this.prog, 'aPos');
+    this.aUV = gl.getAttribLocation(this.prog, 'aUV');
+    this.aLight = gl.getAttribLocation(this.prog, 'aLight');
+    this.aEmissive = gl.getAttribLocation(this.prog, 'aEmissive');
+    this.uVP = gl.getUniformLocation(this.prog, 'uVP')!;
+    this.uCamPos = gl.getUniformLocation(this.prog, 'uCamPos')!;
+    this.uFogColor = gl.getUniformLocation(this.prog, 'uFogColor')!;
+    this.uAmbient = gl.getUniformLocation(this.prog, 'uAmbient')!;
+    this.uFogStart = gl.getUniformLocation(this.prog, 'uFogStart')!;
+    this.uFogEnd = gl.getUniformLocation(this.prog, 'uFogEnd')!;
+    this.uTex = gl.getUniformLocation(this.prog, 'uTex')!;
+
+    this.lineAPos = gl.getAttribLocation(this.lineProg, 'aPos');
+    this.lineUVP = gl.getUniformLocation(this.lineProg, 'uVP')!;
+    this.lineUColor = gl.getUniformLocation(this.lineProg, 'uColor')!;
+
+    this.blockTex = uploadPixelTexture(gl, this.atlas.blockAtlasCanvas);
+    this.spriteTex = uploadPixelTexture(gl, this.atlas.spriteAtlasCanvas);
+    this.dynBuf = gl.createBuffer()!;
+    this.lineBuf = gl.createBuffer()!;
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  }
+
+  evictChunk(key: string): void {
+    const m = this.meshes.get(key);
+    if (!m) return;
+    if (m.opaqueBuf) this.gl.deleteBuffer(m.opaqueBuf);
+    if (m.transBuf) this.gl.deleteBuffer(m.transBuf);
+    this.meshes.delete(key);
+  }
+
+  clearAllMeshes(): void {
+    for (const key of Array.from(this.meshes.keys())) {
+      this.evictChunk(key);
+    }
+  }
+
+  private buildChunkMesh(world: VoxelWorld, ch: Chunk): ChunkMesh {
+    const opaque: number[] = [];
+    const trans: number[] = [];
+    const torches: number[] = [];
+
+    const baseX = ch.cx * CHUNK_SIZE;
+    const baseZ = ch.cz * CHUNK_SIZE;
+
+    const pushQuad = (
+      arr: number[],
+      x0: number, y0: number, z0: number,
+      x1: number, y1: number, z1: number,
+      x2: number, y2: number, z2: number,
+      x3: number, y3: number, z3: number,
+      uv: UVRect,
+      l0: number, l1: number, l2: number, l3: number,
+      em: number
+    ) => {
+      // Tri 1: 0, 1, 2
+      arr.push(x0, y0, z0, uv.u0, uv.v1, l0, em);
+      arr.push(x1, y1, z1, uv.u1, uv.v1, l1, em);
+      arr.push(x2, y2, z2, uv.u1, uv.v0, l2, em);
+      // Tri 2: 0, 2, 3
+      arr.push(x0, y0, z0, uv.u0, uv.v1, l0, em);
+      arr.push(x2, y2, z2, uv.u1, uv.v0, l2, em);
+      arr.push(x3, y3, z3, uv.u0, uv.v0, l3, em);
+    };
+
+    const isOcc = (wx: number, wy: number, wz: number): number => {
+      const nb = world.peekBlock(wx, wy, wz);
+      return nb !== BlockId.AIR && !BLOCK_DEFS[nb].transparent ? 1 : 0;
+    };
+
+    const shouldRenderFace = (self: BlockId, nx: number, ny: number, nz: number): boolean => {
+      const nb = world.peekBlock(nx, ny, nz);
+      if (nb === BlockId.AIR) return true;
+      if (nb === BlockId.TORCH) return true;
+      if (self === nb) return false;
+      return !!BLOCK_DEFS[nb].transparent;
+    };
+
+    for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+      const wz = baseZ + lz;
+      for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+        const wx = baseX + lx;
+        const topY = ch.heightMap[lz * CHUNK_SIZE + lx];
+        for (let y = 0; y <= topY; y++) {
+          const b = ch.blocks[world.blockIndex(lx, y, lz)] as BlockId;
+          if (b === BlockId.AIR) continue;
+          if (b === BlockId.TORCH) {
+            torches.push(wx + 0.5, y, wz + 0.5);
+            continue;
+          }
+
+          const def = BLOCK_DEFS[b];
+          const arr = def.transparent ? trans : opaque;
+          const topUV = this.atlas.blockTopUV[b];
+          const sideUV = this.atlas.blockSideUV[b];
+          const em = def.emissive ? 0.85 : 0.0;
+          const topH = b === BlockId.WATER ? y + 0.86 : y + 1;
+
+          // +Y (Top) with baked Voxel AO!
+          if (shouldRenderFace(b, wx, y + 1, wz)) {
+            const ao0 = 1.0 - (isOcc(wx - 1, y + 1, wz) + isOcc(wx, y + 1, wz + 1) + isOcc(wx - 1, y + 1, wz + 1)) * 0.14;
+            const ao1 = 1.0 - (isOcc(wx + 1, y + 1, wz) + isOcc(wx, y + 1, wz + 1) + isOcc(wx + 1, y + 1, wz + 1)) * 0.14;
+            const ao2 = 1.0 - (isOcc(wx + 1, y + 1, wz) + isOcc(wx, y + 1, wz - 1) + isOcc(wx + 1, y + 1, wz - 1)) * 0.14;
+            const ao3 = 1.0 - (isOcc(wx - 1, y + 1, wz) + isOcc(wx, y + 1, wz - 1) + isOcc(wx - 1, y + 1, wz - 1)) * 0.14;
+            pushQuad(
+              arr,
+              wx, topH, wz + 1,
+              wx + 1, topH, wz + 1,
+              wx + 1, topH, wz,
+              wx, topH, wz,
+              topUV, ao0, ao1, ao2, ao3, em
+            );
+          }
+
+          // -Y (Bottom)
+          if (y > 0 && shouldRenderFace(b, wx, y - 1, wz)) {
+            pushQuad(
+              arr,
+              wx, y, wz,
+              wx + 1, y, wz,
+              wx + 1, y, wz + 1,
+              wx, y, wz + 1,
+              sideUV, 0.52, 0.52, 0.52, 0.52, em
+            );
+          }
+
+          // +Z (South)
+          if (shouldRenderFace(b, wx, y, wz + 1)) {
+            const bAO = isOcc(wx, y - 1, wz + 1) ? 0.72 : 0.86;
+            pushQuad(
+              arr,
+              wx, y, wz + 1,
+              wx + 1, y, wz + 1,
+              wx + 1, topH, wz + 1,
+              wx, topH, wz + 1,
+              sideUV, bAO, bAO, 0.88, 0.88, em
+            );
+          }
+
+          // -Z (North)
+          if (shouldRenderFace(b, wx, y, wz - 1)) {
+            const bAO = isOcc(wx, y - 1, wz - 1) ? 0.68 : 0.82;
+            pushQuad(
+              arr,
+              wx + 1, y, wz,
+              wx, y, wz,
+              wx, topH, wz,
+              wx + 1, topH, wz,
+              sideUV, bAO, bAO, 0.84, 0.84, em
+            );
+          }
+
+          // +X (East)
+          if (shouldRenderFace(b, wx + 1, y, wz)) {
+            const bAO = isOcc(wx + 1, y - 1, wz) ? 0.64 : 0.76;
+            pushQuad(
+              arr,
+              wx + 1, y, wz + 1,
+              wx + 1, y, wz,
+              wx + 1, topH, wz,
+              wx + 1, topH, wz + 1,
+              sideUV, bAO, bAO, 0.78, 0.78, em
+            );
+          }
+
+          // -X (West)
+          if (shouldRenderFace(b, wx - 1, y, wz)) {
+            const bAO = isOcc(wx - 1, y - 1, wz) ? 0.62 : 0.74;
+            pushQuad(
+              arr,
+              wx, y, wz,
+              wx, y, wz + 1,
+              wx, topH, wz + 1,
+              wx, topH, wz,
+              sideUV, bAO, bAO, 0.76, 0.76, em
+            );
+          }
+        }
+      }
+    }
+
+    const gl = this.gl;
+    let opaqueBuf: WebGLBuffer | null = null;
+    if (opaque.length > 0) {
+      opaqueBuf = gl.createBuffer()!;
+      gl.bindBuffer(gl.ARRAY_BUFFER, opaqueBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(opaque), gl.STATIC_DRAW);
+    }
+
+    let transBuf: WebGLBuffer | null = null;
+    if (trans.length > 0) {
+      transBuf = gl.createBuffer()!;
+      gl.bindBuffer(gl.ARRAY_BUFFER, transBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(trans), gl.STATIC_DRAW);
+    }
+
+    return {
+      opaqueBuf,
+      opaqueVerts: opaque.length / 7,
+      transBuf,
+      transVerts: trans.length / 7,
+      torches,
+    };
+  }
+
+  private bindVertexLayout(): void {
+    const gl = this.gl;
+    const stride = 7 * 4;
+    gl.enableVertexAttribArray(this.aPos);
+    gl.vertexAttribPointer(this.aPos, 3, gl.FLOAT, false, stride, 0);
+    gl.enableVertexAttribArray(this.aUV);
+    gl.vertexAttribPointer(this.aUV, 2, gl.FLOAT, false, stride, 3 * 4);
+    gl.enableVertexAttribArray(this.aLight);
+    gl.vertexAttribPointer(this.aLight, 1, gl.FLOAT, false, stride, 5 * 4);
+    gl.enableVertexAttribArray(this.aEmissive);
+    gl.vertexAttribPointer(this.aEmissive, 1, gl.FLOAT, false, stride, 6 * 4);
+  }
+
+  render(e: VoxelEngine): void {
+    const gl = this.gl;
+    const pw = e.pixelW;
+    const ph = e.pixelH;
+    gl.viewport(0, 0, pw, ph);
+
+    const night = e.getNightFactor();
+    // Crisp sunlit sky -> deep Cyber-Spore 207 night sky!
+    const skyR = 0.25 * (1 - night) + 0.035 * night;
+    const skyG = 0.48 * (1 - night) + 0.055 * night;
+    const skyB = 0.78 * (1 - night) + 0.12 * night;
+    gl.clearColor(skyR, skyG, skyB, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    const p = e.player;
+    const bob = p.onGround ? Math.sin(p.walkPhase) * 0.045 : 0;
+    const eyeX = p.x + e.shakeOffsetX * 0.03;
+    const eyeY = p.y + 1.52 + bob + e.shakeOffsetY * 0.03;
+    const eyeZ = p.z;
+
+    const aspect = pw / Math.max(1, ph);
+    const proj = makePerspective((72 * Math.PI) / 180, aspect, 0.1, 78);
+    const view = makeViewMatrix(eyeX, eyeY, eyeZ, p.yaw, p.pitch);
+    const vp = mulMat4(proj, view);
+
+    // Ensure chunks around player are loaded & meshed (budget max 2 chunk rebuilds/frame for zero stutter!)
+    const pcx = Math.floor(p.x / CHUNK_SIZE);
+    const pcz = Math.floor(p.z / CHUNK_SIZE);
+    const renderDist = pw < 360 ? 2 : 3;
+    let builtThisFrame = 0;
+
+    const visibleMeshes: ChunkMesh[] = [];
+    for (let dz = -renderDist; dz <= renderDist; dz++) {
+      for (let dx = -renderDist; dx <= renderDist; dx++) {
+        const ch = e.world.getChunk(pcx + dx, pcz + dz);
+        const key = e.world.chunkKey(ch.cx, ch.cz);
+        let mesh = this.meshes.get(key);
+        if ((!mesh || ch.meshDirty) && builtThisFrame < 3) {
+          this.evictChunk(key);
+          mesh = this.buildChunkMesh(e.world, ch);
+          this.meshes.set(key, mesh);
+          ch.meshDirty = false;
+          builtThisFrame++;
+        }
+        if (mesh) visibleMeshes.push(mesh);
+      }
+    }
+
+    // 1. Draw Opaque Voxel Chunks
+    gl.useProgram(this.prog);
+    gl.uniformMatrix4fv(this.uVP, false, vp);
+    gl.uniform3f(this.uCamPos, eyeX, eyeY, eyeZ);
+    gl.uniform3f(this.uFogColor, skyR, skyG, skyB);
+    gl.uniform1f(this.uAmbient, 1.0 - night * 0.68);
+    gl.uniform1f(this.uFogStart, renderDist * CHUNK_SIZE * 0.55);
+    gl.uniform1f(this.uFogEnd, renderDist * CHUNK_SIZE * 0.98);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.blockTex);
+    gl.uniform1i(this.uTex, 0);
+
+    gl.disable(gl.BLEND);
+    gl.enable(gl.CULL_FACE);
+    for (const m of visibleMeshes) {
+      if (!m.opaqueBuf || m.opaqueVerts === 0) continue;
+      gl.bindBuffer(gl.ARRAY_BUFFER, m.opaqueBuf);
+      this.bindVertexLayout();
+      gl.drawArrays(gl.TRIANGLES, 0, m.opaqueVerts);
+    }
+
+    // 2. Draw Transparent Voxels (Water & Holo Glass)
+    gl.enable(gl.BLEND);
+    gl.depthMask(false);
+    for (const m of visibleMeshes) {
+      if (!m.transBuf || m.transVerts === 0) continue;
+      gl.bindBuffer(gl.ARRAY_BUFFER, m.transBuf);
+      this.bindVertexLayout();
+      gl.drawArrays(gl.TRIANGLES, 0, m.transVerts);
+    }
+    gl.depthMask(true);
+
+    // 3. Draw All 3D Sprite-Stacked Billboards (Mobs + Cyber Torches) in ONE Draw Call!
+    const rightX = Math.cos(p.yaw);
+    const rightZ = Math.sin(p.yaw);
+    const spriteVerts: number[] = [];
+
+    const pushBillboard = (
+      cx: number,
+      bottomY: number,
+      cz: number,
+      w: number,
+      h: number,
+      uv: UVRect,
+      emissive: number
+    ) => {
+      const hw = w * 0.5;
+      const x0 = cx - rightX * hw;
+      const z0 = cz - rightZ * hw;
+      const x1 = cx + rightX * hw;
+      const z1 = cz + rightZ * hw;
+      const y0 = bottomY;
+      const y1 = bottomY + h;
+
+      // Double-sided (disable cull face during billboard pass)
+      spriteVerts.push(x0, y0, z0, uv.u0, uv.v1, 1.0, emissive);
+      spriteVerts.push(x1, y0, z1, uv.u1, uv.v1, 1.0, emissive);
+      spriteVerts.push(x1, y1, z1, uv.u1, uv.v0, 1.0, emissive);
+
+      spriteVerts.push(x0, y0, z0, uv.u0, uv.v1, 1.0, emissive);
+      spriteVerts.push(x1, y1, z1, uv.u1, uv.v0, 1.0, emissive);
+      spriteVerts.push(x0, y1, z0, uv.u0, uv.v0, 1.0, emissive);
+    };
+
+    // Cyber Torches from visible chunks
+    const tUV = this.atlas.torchCell.uv;
+    for (const m of visibleMeshes) {
+      for (let i = 0; i < m.torches.length; i += 3) {
+        pushBillboard(m.torches[i], m.torches[i + 1], m.torches[i + 2], 0.85, 0.95, tUV, 1.0);
+      }
+    }
+
+    // Directional 3D Sprite-Stacked Mobs!
+    for (const mob of e.mobs) {
+      const frames =
+        mob.kind === 'slime'
+          ? this.atlas.slimeFrames
+          : mob.kind === 'golem'
+          ? this.atlas.golemFrames
+          : this.atlas.sporelingFrames;
+      // Pick exact baked angle relative to camera view direction!
+      const viewAng = Math.atan2(eyeZ - mob.z, eyeX - mob.x);
+      const rel = ((viewAng - mob.facing) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+      const idx = Math.round((rel / (Math.PI * 2)) * frames.length) % frames.length;
+      const cell = frames[idx];
+      const uv = mob.hitFlash > 0 ? cell.flashUv : cell.uv;
+      const hop = Math.abs(Math.sin(mob.hopPhase)) * 0.22;
+      const size = mob.kind === 'golem' ? 1.55 : mob.kind === 'sporeling' ? 1.25 : 0.95;
+      const em = mob.kind === 'sporeling' || mob.hitFlash > 0 ? 0.9 : 0.15;
+      pushBillboard(mob.x, mob.y + hop, mob.z, size, size, uv, em);
+    }
+
+    if (spriteVerts.length > 0) {
+      gl.disable(gl.CULL_FACE);
+      gl.bindTexture(gl.TEXTURE_2D, this.spriteTex);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.dynBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(spriteVerts), gl.DYNAMIC_DRAW);
+      this.bindVertexLayout();
+      gl.drawArrays(gl.TRIANGLES, 0, spriteVerts.length / 7);
+    }
+
+    // 4. Dropped Item Cubes & Block Debris Particles (using block atlas!)
+    const dropVerts: number[] = [];
+    for (const d of e.drops) {
+      const uv = this.atlas.blockSideUV[d.block] || this.atlas.blockTopUV[BlockId.DIRT];
+      const bobY = d.y + 0.12 + Math.sin(e.globalTime * 5 + d.id) * 0.1;
+      const s = 0.34;
+      const hw = s * 0.5;
+      const x0 = d.x - rightX * hw;
+      const z0 = d.z - rightZ * hw;
+      const x1 = d.x + rightX * hw;
+      const z1 = d.z + rightZ * hw;
+      dropVerts.push(x0, bobY, z0, uv.u0, uv.v1, 1.0, 0.3);
+      dropVerts.push(x1, bobY, z1, uv.u1, uv.v1, 1.0, 0.3);
+      dropVerts.push(x1, bobY + s, z1, uv.u1, uv.v0, 1.0, 0.3);
+      dropVerts.push(x0, bobY, z0, uv.u0, uv.v1, 1.0, 0.3);
+      dropVerts.push(x1, bobY + s, z1, uv.u1, uv.v0, 1.0, 0.3);
+      dropVerts.push(x0, bobY + s, z0, uv.u0, uv.v0, 1.0, 0.3);
+    }
+
+    for (const pt of e.particles) {
+      const uv = this.atlas.blockTopUV[BlockId.CYBER_WALL];
+      const s = pt.size * 0.055;
+      const hw = s * 0.5;
+      const x0 = pt.x - rightX * hw;
+      const z0 = pt.z - rightZ * hw;
+      const x1 = pt.x + rightX * hw;
+      const z1 = pt.z + rightZ * hw;
+      dropVerts.push(x0, pt.y, z0, uv.u0, uv.v1, 1.0, 0.6);
+      dropVerts.push(x1, pt.y, z1, uv.u1, uv.v1, 1.0, 0.6);
+      dropVerts.push(x1, pt.y + s, z1, uv.u1, uv.v0, 1.0, 0.6);
+      dropVerts.push(x0, pt.y, z0, uv.u0, uv.v1, 1.0, 0.6);
+      dropVerts.push(x1, pt.y + s, z1, uv.u1, uv.v0, 1.0, 0.6);
+      dropVerts.push(x0, pt.y + s, z0, uv.u0, uv.v0, 1.0, 0.6);
+    }
+
+    if (dropVerts.length > 0) {
+      gl.bindTexture(gl.TEXTURE_2D, this.blockTex);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.dynBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(dropVerts), gl.DYNAMIC_DRAW);
+      this.bindVertexLayout();
+      gl.drawArrays(gl.TRIANGLES, 0, dropVerts.length / 7);
+    }
+
+    // 5. Crisp 3D Voxel Selection Wireframe around Aimed Block!
+    if (e.hit) {
+      const { tx, ty, tz } = e.hit;
+      const pad = 0.008;
+      const x0 = tx - pad, x1 = tx + 1 + pad;
+      const y0 = ty - pad, y1 = ty + 1 + pad;
+      const z0 = tz - pad, z1 = tz + 1 + pad;
+      const lines = new Float32Array([
+        x0,y0,z0, x1,y0,z0,  x1,y0,z0, x1,y0,z1,  x1,y0,z1, x0,y0,z1,  x0,y0,z1, x0,y0,z0,
+        x0,y1,z0, x1,y1,z0,  x1,y1,z0, x1,y1,z1,  x1,y1,z1, x0,y1,z1,  x0,y1,z1, x0,y1,z0,
+        x0,y0,z0, x0,y1,z0,  x1,y0,z0, x1,y1,z0,  x1,y0,z1, x1,y1,z1,  x0,y0,z1, x0,y1,z1,
+      ]);
+
+      gl.useProgram(this.lineProg);
+      gl.uniformMatrix4fv(this.lineUVP, false, vp);
+      if (e.mining.active) {
+        gl.uniform4f(this.lineUColor, 1.0, 0.88, 0.4, 1.0);
+      } else {
+        gl.uniform4f(this.lineUColor, 0.22, 0.91, 1.0, 0.95);
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, lines, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(this.lineAPos);
+      gl.vertexAttribPointer(this.lineAPos, 3, gl.FLOAT, false, 0, 0);
+      gl.drawArrays(gl.LINES, 0, 24);
+    }
+
+    // 6. Draw 2D Pixel Overlay (Crosshair, Mining Progress, Minimap)
+    this.renderOverlay2D(e);
+  }
+
+  private renderOverlay2D(e: VoxelEngine): void {
+    const ctx = e.overlayCtx;
+    const pw = e.pixelW;
+    const ph = e.pixelH;
+    ctx.clearRect(0, 0, pw, ph);
+    if (!e.running) return;
+
+    // 1. Crisp Cyber-Spore 207 Center Crosshair
+    const cx = pw >> 1;
+    const cy = ph >> 1;
+    ctx.fillStyle = '#090d17';
+    ctx.fillRect(cx - 5, cy - 1, 4, 3);
+    ctx.fillRect(cx + 2, cy - 1, 4, 3);
+    ctx.fillRect(cx - 1, cy - 5, 3, 4);
+    ctx.fillRect(cx - 1, cy + 2, 3, 4);
+    ctx.fillStyle = e.hit ? '#38e8ff' : '#ffe066';
+    ctx.fillRect(cx - 4, cy, 3, 1);
+    ctx.fillRect(cx + 2, cy, 3, 1);
+    ctx.fillRect(cx, cy - 4, 1, 3);
+    ctx.fillRect(cx, cy + 2, 1, 3);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(cx, cy, 1, 1);
+
+    // Mining progress bar directly beneath crosshair
+    if (e.mining.active && e.mining.progress > 0) {
+      const bw = 24;
+      const bx = cx - (bw >> 1);
+      const by = cy + 9;
+      ctx.fillStyle = '#090d17';
+      ctx.fillRect(bx - 1, by - 1, bw + 2, 5);
+      ctx.fillStyle = '#182238';
+      ctx.fillRect(bx, by, bw, 3);
+      ctx.fillStyle = '#ffe066';
+      ctx.fillRect(bx, by, Math.max(1, Math.round(bw * e.mining.progress)), 3);
+    }
+
+    // 2. Retro Pixel Minimap (top-right inside pixel buffer)
+    const rad = pw < 360 ? 16 : 22;
+    const size = rad * 2 + 1;
+    const mx = pw - size - 8;
+    const my = 40;
+    ctx.fillStyle = '#090d18';
+    ctx.fillRect(mx - 2, my - 2, size + 4, size + 4);
+    ctx.fillStyle = '#465d8a';
+    ctx.fillRect(mx - 1, my - 1, size + 2, size + 2);
+    ctx.fillStyle = '#0d1524';
+    ctx.fillRect(mx, my, size, size);
+
+    const pcx = Math.floor(e.player.x);
+    const pcz = Math.floor(e.player.z);
+    for (let dz = -rad; dz <= rad; dz++) {
+      for (let dx = -rad; dx <= rad; dx++) {
+        const tx = pcx + dx;
+        const tz = pcz + dz;
+        const topY = e.world.getTopY(tx, tz);
+        const b = e.world.peekBlock(tx, topY, tz);
+        ctx.fillStyle = BLOCK_DEFS[b].minimapColor;
+        ctx.fillRect(mx + dx + rad, my + dz + rad, 1, 1);
+      }
+    }
+
+    // Mobs on minimap
+    for (const m of e.mobs) {
+      const dx = Math.round(m.x - pcx);
+      const dz = Math.round(m.z - pcz);
+      if (Math.abs(dx) <= rad && Math.abs(dz) <= rad) {
+        ctx.fillStyle = m.hostile ? '#ff4466' : '#22e58a';
+        ctx.fillRect(mx + dx + rad, my + dz + rad, 1, 1);
+      }
+    }
+
+    // Player dot + look direction pixel
+    const lx = Math.round(Math.sin(e.player.yaw) * 3);
+    const lz = Math.round(-Math.cos(e.player.yaw) * 3);
+    ctx.fillStyle = '#38e8ff';
+    ctx.fillRect(mx + rad + lx, my + rad + lz, 1, 1);
+    ctx.fillStyle = '#090d17';
+    ctx.fillRect(mx + rad - 1, my + rad - 1, 3, 3);
+    ctx.fillStyle = '#ffe066';
+    ctx.fillRect(mx + rad, my + rad, 1, 1);
+  }
+}

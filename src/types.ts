@@ -212,15 +212,17 @@ export interface InvSlot {
 }
 
 export interface PlayerState {
-  x: number; // world tile units (float)
-  y: number;
-  z: number; // elevation in block units (float)
+  x: number; // world X
+  y: number; // world Y (feet elevation)
+  z: number; // world Z
   vx: number;
   vy: number;
   vz: number;
-  facing: number; // radians
+  yaw: number;   // horizontal look angle (radians)
+  pitch: number; // vertical look angle (radians, -1.45..1.45)
   onGround: boolean;
   inWater: boolean;
+  flying: boolean;
   hp: number;
   maxHp: number;
   invuln: number;

@@ -1,13 +1,12 @@
-// VOXEL-SPORE // 2.5D Pixel-Art Sprite-Stacking Engine & Pre-Baked Voxel Block Atlas
-// Same software-baking technique as Cyber-Spore 207:
-// - 3D StackGrid voxel models baked at startup with directional shading, AO, 1px outline, & hit-flash
-// - Pre-baked 2.5D extruded block tiles (top plate + front face + bevels + pixel textures)
-// - ZERO runtime ctx.shadowBlur, ZERO ctx.filter -> 60-144 FPS on desktop & mobile!
+// VOXEL-SPORE 3D // Cyber-Spore 207 Sprite-Stacking Baker & WebGL Pixel-Art Texture Atlases
+// Bakes 16x16 crisp pixel block textures into a single 256x256 atlas AND
+// software-bakes 3D StackGrid voxel mobs/torches into directional pixel-art billboards
+// packed into a single WebGL sprite sheet (1 draw call for all 3D entities!).
 import { BLOCK_DEFS, BlockId } from './types';
 
-export const TILE_W = 16;   // horizontal pixels per voxel column
-export const TILE_D = 12;   // vertical ground-footprint pixels per voxel row (oblique 2.5D!)
-export const Z_STEP = 10;   // vertical lift pixels per Z elevation level
+export const BLOCK_ATLAS_SIZE = 256; // 16x16 grid of 16x16 pixel textures
+export const TEX_TILE = 16;
+export const ATLAS_COLS = 16;
 
 function pack(r: number, g: number, b: number, a = 255): number {
   return (((a & 255) << 24) | ((b & 255) << 16) | ((g & 255) << 8) | (r & 255)) >>> 0;
@@ -40,7 +39,7 @@ function pxHash(x: number, y: number, s: number): number {
 const OUTLINE_COL = pack(10, 14, 24, 255);
 const FLASH_COL = pack(255, 252, 240, 255);
 
-/** 3D Voxel Slice Model Builder (from Cyber-Spore 207) */
+/** 3D Voxel Slice Model Builder (identical to Cyber-Spore 207) */
 class StackGrid {
   readonly w: number;
   readonly d: number;
@@ -89,168 +88,94 @@ class StackGrid {
   }
 }
 
-export interface BakedSprite {
-  canvas: HTMLCanvasElement;
-  flashCanvas: HTMLCanvasElement;
-  pivotX: number;
-  pivotY: number;
+export interface UVRect {
+  u0: number;
+  v0: number;
+  u1: number;
+  v1: number;
 }
 
-export interface DirectionalSpriteSet {
-  angles: number;
-  frames: BakedSprite[];
+export interface SpriteCell {
+  uv: UVRect;
+  flashUv: UVRect;
+  aspect: number; // width / height
 }
 
-function bakeStackAngle(
+/**
+ * Software-rasterizes a 3D StackGrid from a horizontal viewing angle (for 3D billboards!)
+ * with directional shading, vertical AO, 1px dark retro outline, and white hit-flash.
+ */
+function bakeBillboardAngle(
   grid: StackGrid,
   angle: number,
-  sliceStep = 0.85,
-  addOutline = true,
-  tiltY = 0.78
-): BakedSprite {
-  const diag = Math.ceil(Math.hypot(grid.w, grid.d)) + 4;
-  const outW = diag + 2;
-  const stackLift = Math.ceil(grid.h * sliceStep);
-  const outH = Math.ceil(diag * tiltY) + stackLift + 4;
-
-  const pivotX = Math.floor(outW * 0.5);
-  const pivotY = outH - Math.floor(diag * tiltY * 0.5) - 2;
-
-  const buf = new Uint32Array(outW * outH);
+  cellW = 32,
+  cellH = 32
+): { normal: Uint32Array; flash: Uint32Array } {
+  const buf = new Uint32Array(cellW * cellH);
   const cosA = Math.cos(angle);
   const sinA = Math.sin(angle);
   const halfW = (grid.w - 1) * 0.5;
   const halfD = (grid.d - 1) * 0.5;
 
-  for (let z = 0; z < grid.h; z++) {
-    const zNorm = grid.h > 1 ? z / (grid.h - 1) : 1;
-    const ao = 0.74 + zNorm * 0.34;
-    const liftY = z * sliceStep;
-    const sliceOffset = z * grid.d * grid.w;
+  const cx = cellW * 0.5;
+  const baseY = cellH - 3;
 
-    const minSy = Math.max(1, Math.floor(pivotY - liftY - diag * tiltY * 0.52));
-    const maxSy = Math.min(outH - 2, Math.ceil(pivotY - liftY + diag * tiltY * 0.52));
-    const minSx = Math.max(1, Math.floor(pivotX - diag * 0.52));
-    const maxSx = Math.min(outW - 2, Math.ceil(pivotX + diag * 0.52));
+  // Render voxel columns back-to-front in camera-view space (true 3D side-view sprite-stack!)
+  const depthSteps = Math.ceil(Math.hypot(grid.w, grid.d)) + 2;
+  const halfDepth = depthSteps * 0.5;
 
-    for (let sy = minSy; sy <= maxSy; sy++) {
-      const dyScreen = (sy - (pivotY - liftY)) / tiltY;
-      const rowOff = sy * outW;
-      for (let sx = minSx; sx <= maxSx; sx++) {
-        const dxScreen = sx - pivotX;
-        const lx = dxScreen * cosA + dyScreen * sinA + halfW;
-        const ly = -dxScreen * sinA + dyScreen * cosA + halfD;
+  for (let d = -halfDepth; d <= halfDepth; d += 0.5) {
+    for (let z = 0; z < grid.h; z++) {
+      const zNorm = grid.h > 1 ? z / (grid.h - 1) : 1;
+      const ao = 0.72 + zNorm * 0.36;
+      const sy = Math.round(baseY - z * 1.45 - d * 0.22);
+      if (sy < 1 || sy >= cellH - 1) continue;
+
+      for (let sx = 1; sx < cellW - 1; sx++) {
+        const right = (sx - cx) * 0.72;
+        // View basis: +d is toward camera, +right is screen-right
+        const lx = d * cosA - right * sinA + halfW;
+        const ly = d * sinA + right * cosA + halfD;
         const ix = Math.round(lx);
         const iy = Math.round(ly);
         if (ix < 0 || ix >= grid.w || iy < 0 || iy >= grid.d) continue;
 
-        const gi = sliceOffset + iy * grid.w + ix;
+        const gi = (z * grid.d + iy) * grid.w + ix;
         const col = grid.data[gi];
         if (col === 0) continue;
 
         if (grid.emissive[gi]) {
-          buf[rowOff + sx] = col;
+          buf[sy * cellW + sx] = col;
         } else {
           const topEmpty = z === grid.h - 1 || grid.data[gi + grid.d * grid.w] === 0;
-          const dirLight = 1.0 - (dxScreen + dyScreen) * 0.012;
-          const totalShade = ao * (topEmpty ? 1.08 : 0.90) * Math.max(0.84, Math.min(1.14, dirLight));
-          buf[rowOff + sx] = shade(col, totalShade);
+          const dirLight = 1.0 - right * 0.02 + (topEmpty ? 0.1 : -0.05);
+          buf[sy * cellW + sx] = shade(col, ao * Math.max(0.78, Math.min(1.18, dirLight)));
         }
       }
     }
   }
 
+  // Crisp 1px dark retro outline pass (Cyber-Spore 207 signature!)
   const outlined = new Uint32Array(buf);
-  if (addOutline) {
-    for (let y = 1; y < outH - 1; y++) {
-      const row = y * outW;
-      for (let x = 1; x < outW - 1; x++) {
-        const i = row + x;
-        if (buf[i] !== 0) continue;
-        if (buf[i - 1] !== 0 || buf[i + 1] !== 0 || buf[i - outW] !== 0 || buf[i + outW] !== 0) {
-          outlined[i] = OUTLINE_COL;
-        }
+  for (let y = 1; y < cellH - 1; y++) {
+    const row = y * cellW;
+    for (let x = 1; x < cellW - 1; x++) {
+      const i = row + x;
+      if (buf[i] !== 0) continue;
+      if (buf[i - 1] !== 0 || buf[i + 1] !== 0 || buf[i - cellW] !== 0 || buf[i + cellW] !== 0) {
+        outlined[i] = OUTLINE_COL;
       }
     }
   }
 
-  const canvas = document.createElement('canvas');
-  canvas.width = outW;
-  canvas.height = outH;
-  const ctx = canvas.getContext('2d')!;
-  const img = ctx.createImageData(outW, outH);
-  new Uint32Array(img.data.buffer).set(outlined);
-  ctx.putImageData(img, 0, 0);
-
-  const flashBuf = new Uint32Array(outW * outH);
+  const flash = new Uint32Array(cellW * cellH);
   for (let i = 0; i < outlined.length; i++) {
     if (outlined[i] !== 0) {
-      flashBuf[i] = outlined[i] === OUTLINE_COL ? OUTLINE_COL : FLASH_COL;
+      flash[i] = outlined[i] === OUTLINE_COL ? OUTLINE_COL : FLASH_COL;
     }
   }
-  const flashCanvas = document.createElement('canvas');
-  flashCanvas.width = outW;
-  flashCanvas.height = outH;
-  const fctx = flashCanvas.getContext('2d')!;
-  const fimg = fctx.createImageData(outW, outH);
-  new Uint32Array(fimg.data.buffer).set(flashBuf);
-  fctx.putImageData(fimg, 0, 0);
 
-  return { canvas, flashCanvas, pivotX, pivotY };
-}
-
-function bakeDirectional(grid: StackGrid, angles = 16, sliceStep = 0.85): DirectionalSpriteSet {
-  const frames: BakedSprite[] = [];
-  for (let i = 0; i < angles; i++) {
-    frames.push(bakeStackAngle(grid, (i / angles) * Math.PI * 2, sliceStep, true));
-  }
-  return { angles, frames };
-}
-
-export function getDirectionalFrame(set: DirectionalSpriteSet, angle: number): BakedSprite {
-  const norm = ((angle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-  const idx = Math.round((norm / (Math.PI * 2)) * set.angles) % set.angles;
-  return set.frames[idx];
-}
-
-// ============================================================================
-// 3D VOXEL ENTITY MODELS (Blocky Minecraft × Cyber-Spore 207)
-// ============================================================================
-
-function buildPlayerGrid(): StackGrid {
-  const g = new StackGrid(14, 14, 16);
-  const boots = hexToABGR('#1d273b');
-  const pants = hexToABGR('#2e4873');
-  const torso = hexToABGR('#2494b8');
-  const armor = hexToABGR('#38e8ff');
-  const skin = hexToABGR('#f0c094');
-  const helmet = hexToABGR('#243352');
-  const packCol = hexToABGR('#c98838');
-  const pickShaft = hexToABGR('#8c5a32');
-  const pickHead = hexToABGR('#38e8ff');
-
-  // Boots & legs
-  g.box(5, 3, 0, 8, 5, 3, boots);
-  g.box(5, 8, 0, 8, 10, 3, boots);
-  g.box(5, 3, 3, 8, 5, 5, pants);
-  g.box(5, 8, 3, 8, 10, 5, pants);
-
-  // Torso + Cyber chest stripe + backpack
-  g.box(4, 3, 5, 9, 10, 10, torso);
-  g.box(9, 5, 7, 9, 8, 8, armor, true);
-  g.box(2, 4, 6, 4, 9, 10, packCol);
-
-  // Blocky Head + Glowing Cyber Visor (+X is forward)
-  g.box(4, 4, 10, 9, 9, 15, helmet);
-  g.box(8, 4, 11, 9, 9, 12, skin);
-  g.box(9, 4, 13, 9, 9, 14, armor, true);
-
-  // Right arm holding Cyber Pickaxe
-  g.box(7, 10, 7, 11, 12, 9, torso);
-  g.box(10, 11, 6, 12, 12, 12, pickShaft);
-  g.box(11, 10, 11, 13, 13, 12, pickHead, true);
-
-  return g;
+  return { normal: outlined, flash };
 }
 
 function buildSlimeGrid(): StackGrid {
@@ -259,11 +184,9 @@ function buildSlimeGrid(): StackGrid {
   const core = hexToABGR('#0e7a4b');
   const eye = hexToABGR('#090d17');
   const glow = hexToABGR('#9effcc');
-
   g.box(2, 2, 0, 9, 9, 7, body);
   g.box(3, 3, 7, 8, 8, 8, glow, true);
   g.box(4, 4, 2, 7, 7, 5, core);
-  // Cute pixel eyes on +X face
   g.box(9, 3, 4, 9, 4, 5, eye);
   g.box(9, 7, 4, 9, 8, 5, eye);
   return g;
@@ -276,295 +199,320 @@ function buildSporelingGrid(): StackGrid {
   const cap = hexToABGR('#ff4466');
   const spot = hexToABGR('#ffe066');
   const eye = hexToABGR('#38e8ff');
-
-  // Creeper-like blocky legs & body
   g.box(4, 3, 0, 7, 5, 3, dark);
   g.box(4, 6, 0, 7, 8, 3, dark);
   g.box(4, 3, 3, 7, 8, 9, violet);
-  // Glowing mushroom/spore cap
   g.box(2, 2, 9, 9, 9, 12, cap);
   g.box(3, 3, 12, 8, 8, 13, cap);
   g.set(4, 4, 13, spot, true);
   g.set(7, 6, 13, spot, true);
   g.set(8, 3, 11, spot, true);
-  // Glowing eyes
   g.box(7, 4, 6, 7, 4, 7, eye, true);
   g.box(7, 7, 6, 7, 7, 7, eye, true);
   return g;
 }
 
 function buildGolemGrid(): StackGrid {
-  const g = new StackGrid(16, 16, 16);
+  const g = new StackGrid(14, 14, 15);
   const stone = hexToABGR('#5c6980');
   const dark = hexToABGR('#364054');
   const moss = hexToABGR('#3ec46d');
   const core = hexToABGR('#38e8ff');
-
-  g.box(5, 3, 0, 10, 6, 5, dark);
-  g.box(5, 9, 0, 10, 12, 5, dark);
-  g.box(4, 2, 5, 11, 13, 12, stone);
-  g.box(11, 6, 7, 11, 9, 10, core, true);
-  g.box(5, 4, 12, 10, 11, 15, stone);
-  g.box(5, 4, 15, 10, 8, 15, moss);
-  g.box(10, 5, 13, 10, 6, 13, core, true);
-  g.box(10, 9, 13, 10, 10, 13, core, true);
+  g.box(4, 2, 0, 9, 5, 4, dark);
+  g.box(4, 8, 0, 9, 11, 4, dark);
+  g.box(3, 2, 4, 10, 11, 11, stone);
+  g.box(10, 5, 6, 10, 8, 9, core, true);
+  g.box(4, 4, 11, 9, 9, 14, stone);
+  g.box(4, 4, 14, 9, 7, 14, moss);
+  g.box(9, 4, 12, 9, 5, 12, core, true);
+  g.box(9, 8, 12, 9, 9, 12, core, true);
   return g;
 }
 
 function buildTorchGrid(): StackGrid {
-  const g = new StackGrid(6, 6, 11);
+  const g = new StackGrid(8, 8, 13);
   const wood = hexToABGR('#7a502c');
   const metal = hexToABGR('#2a3a59');
   const flame = hexToABGR('#ffe066');
   const hot = hexToABGR('#ffffff');
-
-  g.box(2, 2, 0, 3, 3, 6, wood);
-  g.box(2, 2, 6, 3, 3, 7, metal);
-  g.box(2, 2, 8, 3, 3, 9, flame, true);
-  g.set(2, 2, 10, hot, true);
+  g.box(3, 3, 0, 4, 4, 8, wood);
+  g.box(2, 2, 8, 5, 5, 9, metal);
+  g.box(3, 3, 10, 4, 4, 11, flame, true);
+  g.set(3, 3, 12, hot, true);
   return g;
 }
 
 // ============================================================================
-// PRE-BAKED 2.5D EXTRUDED PIXEL-ART BLOCK TILES
+// 16x16 PIXEL-ART BLOCK FACE BAKER (Top + Side packed into 256x256 WebGL Atlas)
 // ============================================================================
 
-export interface BlockSprite {
-  full: HTMLCanvasElement;     // TILE_W x (TILE_D + Z_STEP) = 16 x 22
-  topOnly: HTMLCanvasElement;  // TILE_W x TILE_D = 16 x 12
-  iconUrl: string;             // crisp pixel dataURL for HUD hotbar & crafting
-}
-
-function bakeBlockSprite(id: BlockId): BlockSprite {
+function paintBlockFace(
+  atlasBuf: Uint32Array,
+  tileIdx: number,
+  id: BlockId,
+  face: 'top' | 'side'
+): void {
   const def = BLOCK_DEFS[id];
-  const w = TILE_W;
-  const td = TILE_D;
-  const fh = Z_STEP;
-  const fullH = td + fh;
+  const tx = (tileIdx % ATLAS_COLS) * TEX_TILE;
+  const ty = Math.floor(tileIdx / ATLAS_COLS) * TEX_TILE;
 
-  const topCol = hexToABGR(def.topColor, def.transparent && id !== BlockId.LEAVES ? 190 : 255);
-  const sideCol = hexToABGR(def.sideColor, def.transparent && id !== BlockId.LEAVES ? 175 : 255);
+  const alpha = id === BlockId.WATER ? 195 : id === BlockId.GLASS ? 175 : 255;
+  const topCol = hexToABGR(def.topColor, alpha);
+  const sideCol = hexToABGR(def.sideColor, alpha);
   const accCol = hexToABGR(def.accentColor || def.topColor, 255);
 
-  const fullBuf = new Uint32Array(w * fullH);
-  const topBuf = new Uint32Array(w * td);
+  for (let y = 0; y < TEX_TILE; y++) {
+    for (let x = 0; x < TEX_TILE; x++) {
+      let c = face === 'top' ? topCol : sideCol;
+      const n = pxHash(x, y, id * 37 + (face === 'top' ? 3 : 19));
 
-  // 1. Render Top Plate (16 x 12)
-  for (let y = 0; y < td; y++) {
-    for (let x = 0; x < w; x++) {
-      let c = topCol;
-      const n = pxHash(x, y, id * 31 + 3);
-
-      if (id === BlockId.GRASS || id === BlockId.SPORE_GRASS) {
-        if (n > 0.72) c = accCol;
-        else if (n < 0.22) c = shade(topCol, 0.88);
-      } else if (id === BlockId.DIRT || id === BlockId.SAND) {
-        if (n > 0.78) c = accCol;
-        else if (n < 0.20) c = shade(topCol, 0.86);
-      } else if (id === BlockId.STONE || id === BlockId.BEDROCK) {
-        if (n > 0.76) c = shade(topCol, 1.12);
-        else if (n < 0.24) c = shade(topCol, 0.82);
-      } else if (id === BlockId.COBBLE) {
-        const mortar = (y % 4 === 0) || ((x + (Math.floor(y / 4) % 2) * 4) % 8 === 0);
-        c = mortar ? shade(sideCol, 0.78) : (n > 0.65 ? accCol : topCol);
-      } else if (id === BlockId.PLANKS) {
-        const seam = (y % 4 === 0);
-        c = seam ? shade(sideCol, 0.78) : (n > 0.75 ? accCol : topCol);
-      } else if (id === BlockId.WOOD) {
-        // Tree rings on top!
-        const dx = x - 7.5;
-        const dy = (y - 5.5) * 1.3;
-        const r = Math.hypot(dx, dy);
-        if (r > 6.5) c = sideCol;
-        else if (Math.floor(r) % 2 === 0) c = shade(topCol, 0.86);
-      } else if (id === BlockId.LEAVES) {
-        if (n > 0.74) c = accCol;
-        else if (n < 0.26) c = sideCol;
-      } else if (id === BlockId.COAL_ORE || id === BlockId.GOLD_ORE || id === BlockId.CRYSTAL_ORE) {
-        if (n > 0.82) c = accCol;
-        else if (n < 0.22) c = shade(topCol, 0.84);
-      } else if (id === BlockId.CYBER_WALL) {
-        // Signature Cyber-Spore 207 bunker armor plate with inner seam & bolts!
-        const innerSeam = (x === 3 || x === w - 4) && y >= 2 && y <= td - 3
-          || (y === 2 || y === td - 3) && x >= 3 && x <= w - 4;
-        if (innerSeam) c = shade(sideCol, 0.85);
-        else if ((x === 2 || x === w - 3) && (y === 1 || y === td - 2)) c = accCol;
-      } else if (id === BlockId.GLASS) {
-        const border = x === 0 || x === w - 1 || y === 0 || y === td - 1;
-        const shine = (x + y === 6 || x + y === 7) && x > 2 && x < 9;
-        c = border ? hexToABGR('#7fe3ff', 235) : shine ? hexToABGR('#ffffff', 220) : hexToABGR('#38c2e8', 110);
-      } else if (id === BlockId.TNT) {
-        if (y >= 4 && y <= 7) c = hexToABGR('#eef4ff', 255);
-        if (y === 5 && (x === 4 || x === 5 || x === 7 || x === 8 || x === 10 || x === 11)) c = hexToABGR('#111621', 255);
-      } else if (id === BlockId.WATER) {
-        const wave = ((x + y * 2) % 7 === 0);
-        c = wave ? hexToABGR('#56d1ff', 210) : hexToABGR('#1b8cc4', 195);
-      }
-
-      // Crisp pixel highlight bevel (top & left) & shadow bevel (bottom & right)
-      if (id !== BlockId.GLASS && id !== BlockId.WATER) {
-        if (y === 0 || x === 0) c = shade(c, 1.18);
-        else if (y === td - 1 || x === w - 1) c = shade(c, 0.78);
-      }
-
-      fullBuf[y * w + x] = c;
-      topBuf[y * w + x] = c;
-    }
-  }
-
-  // 2. Render Extruded Front Face (16 x 10)
-  for (let fy = 0; fy < fh; fy++) {
-    const y = td + fy;
-    const depthShade = 0.96 - (fy / fh) * 0.22;
-    for (let x = 0; x < w; x++) {
-      let c = sideCol;
-      const n = pxHash(x, fy + 20, id * 53 + 11);
-
-      if (id === BlockId.GRASS || id === BlockId.SPORE_GRASS) {
-        // Lush overhanging turf fringe on top 2-3 pixels of front face
-        const fringe = 2 + ((x * 5 + 3) % 2);
-        if (fy < fringe) {
-          c = shade(topCol, 0.92);
-        } else if (n > 0.76) {
-          c = shade(sideCol, 1.12);
-        } else if (n < 0.24) {
-          c = shade(sideCol, 0.85);
+      if (face === 'top') {
+        if (id === BlockId.GRASS || id === BlockId.SPORE_GRASS) {
+          if (n > 0.72) c = accCol;
+          else if (n < 0.22) c = shade(topCol, 0.88);
+        } else if (id === BlockId.DIRT || id === BlockId.SAND) {
+          if (n > 0.78) c = accCol;
+          else if (n < 0.20) c = shade(topCol, 0.86);
+        } else if (id === BlockId.STONE || id === BlockId.BEDROCK) {
+          if (n > 0.76) c = shade(topCol, 1.12);
+          else if (n < 0.24) c = shade(topCol, 0.82);
+        } else if (id === BlockId.COBBLE) {
+          const mortar = (y % 4 === 0) || ((x + (Math.floor(y / 4) % 2) * 4) % 8 === 0);
+          c = mortar ? shade(sideCol, 0.76) : (n > 0.65 ? accCol : topCol);
+        } else if (id === BlockId.PLANKS) {
+          c = (y % 4 === 0) ? shade(sideCol, 0.76) : (n > 0.75 ? accCol : topCol);
+        } else if (id === BlockId.WOOD) {
+          const r = Math.hypot(x - 7.5, y - 7.5);
+          if (r > 6.5) c = sideCol;
+          else if (Math.floor(r) % 2 === 0) c = shade(topCol, 0.86);
+        } else if (id === BlockId.LEAVES) {
+          if (n > 0.72) c = accCol;
+          else if (n < 0.26) c = sideCol;
+        } else if (id === BlockId.COAL_ORE || id === BlockId.GOLD_ORE || id === BlockId.CRYSTAL_ORE) {
+          if (n > 0.81) c = accCol;
+          else if (n < 0.22) c = shade(topCol, 0.84);
+        } else if (id === BlockId.CYBER_WALL) {
+          const innerSeam = ((x === 3 || x === 12) && y >= 3 && y <= 12) || ((y === 3 || y === 12) && x >= 3 && x <= 12);
+          if (innerSeam) c = shade(sideCol, 0.82);
+          else if ((x === 2 || x === 13) && (y === 2 || y === 13)) c = accCol;
+        } else if (id === BlockId.GLASS) {
+          const border = x === 0 || x === 15 || y === 0 || y === 15;
+          const shine = (x + y === 7 || x + y === 8) && x > 2 && x < 10;
+          c = border ? hexToABGR('#7fe3ff', 240) : shine ? hexToABGR('#ffffff', 225) : hexToABGR('#38c2e8', 95);
+        } else if (id === BlockId.TNT) {
+          if (y >= 5 && y <= 10) c = hexToABGR('#eef4ff', 255);
+          if (y === 7 && (x === 3 || x === 4 || x === 7 || x === 8 || x === 11 || x === 12)) c = hexToABGR('#111621', 255);
+        } else if (id === BlockId.WATER) {
+          c = ((x + y * 2) % 7 === 0) ? hexToABGR('#56d1ff', 210) : hexToABGR('#1b8cc4', 190);
         }
-      } else if (id === BlockId.WOOD) {
-        c = (x % 3 === 0) ? accCol : sideCol;
-      } else if (id === BlockId.PLANKS) {
-        c = (fy === 4 || fy === 9) ? shade(sideCol, 0.72) : sideCol;
-      } else if (id === BlockId.COBBLE) {
-        const mortar = (fy === 4) || ((x + (fy >= 5 ? 4 : 0)) % 7 === 0);
-        c = mortar ? shade(sideCol, 0.70) : (n > 0.7 ? accCol : sideCol);
-      } else if (id === BlockId.COAL_ORE || id === BlockId.GOLD_ORE || id === BlockId.CRYSTAL_ORE) {
-        if (n > 0.80) c = accCol;
-        else if (n < 0.25) c = shade(sideCol, 0.84);
-      } else if (id === BlockId.CYBER_WALL) {
-        // Glowing Cyber-Spore LED trim across front masonry face!
-        if (fy === 5 || fy === 6) {
-          c = (x >= 1 && x <= w - 2) ? accCol : sideCol;
-        } else if (x % 5 === 2 && fy >= 1 && fy <= 3) {
-          c = shade(sideCol, 1.25);
-        }
-      } else if (id === BlockId.GLASS) {
-        const border = x === 0 || x === w - 1 || fy === fh - 1;
-        c = border ? hexToABGR('#4aa8c7', 225) : hexToABGR('#238eb5', 115);
-      } else if (id === BlockId.TNT) {
-        if (fy >= 3 && fy <= 6) c = hexToABGR('#eef4ff', 255);
-        if (fy === 4 && (x === 3 || x === 5 || x === 8 || x === 11)) c = hexToABGR('#111621', 255);
-      } else if (id === BlockId.WATER) {
-        c = hexToABGR('#12618f', 190);
       } else {
-        if (n > 0.75) c = shade(sideCol, 1.12);
-        else if (n < 0.25) c = shade(sideCol, 0.85);
-      }
-
-      // Skip darkening emissive LEDs/crystals
-      const isBrightAccent = (id === BlockId.CYBER_WALL && (fy === 5 || fy === 6)) ||
-        (id === BlockId.CRYSTAL_ORE && c === accCol);
-      if (!isBrightAccent && id !== BlockId.GLASS) {
-        c = shade(c, depthShade);
-        if (x === 0 || x === w - 1 || fy === fh - 1) {
-          c = shade(c, 0.78);
+        // Side face
+        if (id === BlockId.GRASS || id === BlockId.SPORE_GRASS) {
+          const fringe = 3 + ((x * 5 + 3) % 3);
+          if (y < fringe) c = shade(topCol, 0.96);
+          else if (n > 0.76) c = shade(sideCol, 1.12);
+          else if (n < 0.24) c = shade(sideCol, 0.85);
+        } else if (id === BlockId.WOOD) {
+          c = (x % 3 === 0) ? accCol : sideCol;
+        } else if (id === BlockId.PLANKS) {
+          c = (y % 4 === 0) ? shade(sideCol, 0.72) : sideCol;
+        } else if (id === BlockId.COBBLE) {
+          const mortar = (y % 4 === 0) || ((x + (Math.floor(y / 4) % 2) * 4) % 8 === 0);
+          c = mortar ? shade(sideCol, 0.70) : (n > 0.7 ? accCol : sideCol);
+        } else if (id === BlockId.COAL_ORE || id === BlockId.GOLD_ORE || id === BlockId.CRYSTAL_ORE) {
+          if (n > 0.80) c = accCol;
+          else if (n < 0.24) c = shade(sideCol, 0.84);
+        } else if (id === BlockId.CYBER_WALL) {
+          // Signature Cyber-Spore 207 glowing LED strip across bunker wall!
+          if (y === 9 || y === 10) c = (x >= 1 && x <= 14) ? accCol : sideCol;
+          else if (x % 5 === 2 && y >= 2 && y <= 6) c = shade(sideCol, 1.25);
+        } else if (id === BlockId.GLASS) {
+          const border = x === 0 || x === 15 || y === 0 || y === 15;
+          const shine = (x + y === 7 || x + y === 8) && x > 2 && x < 10;
+          c = border ? hexToABGR('#5ecceb', 235) : shine ? hexToABGR('#ffffff', 210) : hexToABGR('#238eb5', 95);
+        } else if (id === BlockId.TNT) {
+          if (y >= 5 && y <= 10) c = hexToABGR('#eef4ff', 255);
+          if (y === 7 && (x === 3 || x === 5 || x === 8 || x === 11)) c = hexToABGR('#111621', 255);
+        } else if (id === BlockId.WATER) {
+          c = hexToABGR('#12618f', 190);
+        } else {
+          if (n > 0.75) c = shade(sideCol, 1.12);
+          else if (n < 0.25) c = shade(sideCol, 0.85);
         }
       }
 
-      fullBuf[y * w + x] = c;
+      // Subtle crisp pixel bevel on solid opaque blocks
+      if (id !== BlockId.GLASS && id !== BlockId.WATER) {
+        if (x === 0 || y === 0) c = shade(c, 1.12);
+        else if (x === 15 || y === 15) c = shade(c, 0.82);
+      }
+
+      atlasBuf[(ty + y) * BLOCK_ATLAS_SIZE + (tx + x)] = c;
     }
   }
-
-  const full = document.createElement('canvas');
-  full.width = w;
-  full.height = fullH;
-  const fctx = full.getContext('2d')!;
-  const fimg = fctx.createImageData(w, fullH);
-  new Uint32Array(fimg.data.buffer).set(fullBuf);
-  fctx.putImageData(fimg, 0, 0);
-
-  const topOnly = document.createElement('canvas');
-  topOnly.width = w;
-  topOnly.height = td;
-  const tctx = topOnly.getContext('2d')!;
-  const timg = tctx.createImageData(w, td);
-  new Uint32Array(timg.data.buffer).set(topBuf);
-  tctx.putImageData(timg, 0, 0);
-
-  // Create crisp 1px-outlined icon for HUD hotbar
-  const icon = document.createElement('canvas');
-  icon.width = w + 2;
-  icon.height = fullH + 2;
-  const ictx = icon.getContext('2d')!;
-  ictx.fillStyle = '#090d17';
-  ictx.fillRect(0, 0, w + 2, fullH + 2);
-  ictx.drawImage(full, 1, 1);
-
-  return { full, topOnly, iconUrl: icon.toDataURL() };
 }
 
-function bakeCrackStages(): HTMLCanvasElement[] {
-  const stages: HTMLCanvasElement[] = [];
-  for (let s = 0; s < 4; s++) {
-    const c = document.createElement('canvas');
-    c.width = TILE_W;
-    c.height = TILE_D + Z_STEP;
-    const ctx = c.getContext('2d')!;
-    ctx.fillStyle = '#090d17';
-    const lines = (s + 1) * 3;
-    for (let i = 0; i < lines; i++) {
-      const sx = Math.floor(pxHash(i, s, 91) * (TILE_W - 4)) + 2;
-      const sy = Math.floor(pxHash(i, s, 137) * (TILE_D + Z_STEP - 4)) + 2;
-      const len = 3 + s;
-      for (let k = 0; k < len; k++) {
-        const dx = ((i % 2 === 0 ? 1 : -1) * k) >> 1;
-        const dy = k;
-        ctx.fillRect(Math.max(1, Math.min(TILE_W - 2, sx + dx)), Math.max(1, Math.min(TILE_D + Z_STEP - 2, sy + dy)), 1, 1);
+export interface VoxelAtlas3D {
+  blockAtlasCanvas: HTMLCanvasElement;
+  spriteAtlasCanvas: HTMLCanvasElement;
+  blockTopUV: Record<BlockId, UVRect>;
+  blockSideUV: Record<BlockId, UVRect>;
+  blockIcons: Record<BlockId, string>;
+  slimeFrames: SpriteCell[];
+  sporelingFrames: SpriteCell[];
+  golemFrames: SpriteCell[];
+  torchCell: SpriteCell;
+}
+
+function tileUV(tileIdx: number): UVRect {
+  const col = tileIdx % ATLAS_COLS;
+  const row = Math.floor(tileIdx / ATLAS_COLS);
+  const pad = 0.25 / BLOCK_ATLAS_SIZE; // prevent neighbor bleeding on mobile GPUs
+  return {
+    u0: (col * TEX_TILE) / BLOCK_ATLAS_SIZE + pad,
+    v0: (row * TEX_TILE) / BLOCK_ATLAS_SIZE + pad,
+    u1: ((col + 1) * TEX_TILE) / BLOCK_ATLAS_SIZE - pad,
+    v1: ((row + 1) * TEX_TILE) / BLOCK_ATLAS_SIZE - pad,
+  };
+}
+
+function makeBlockIcon(atlasCanvas: HTMLCanvasElement, topIdx: number, sideIdx: number): string {
+  const c = document.createElement('canvas');
+  c.width = 18;
+  c.height = 24;
+  const ctx = c.getContext('2d')!;
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = '#090d17';
+  ctx.fillRect(0, 0, 18, 24);
+  const tx = (topIdx % ATLAS_COLS) * TEX_TILE;
+  const ty = Math.floor(topIdx / ATLAS_COLS) * TEX_TILE;
+  const sx = (sideIdx % ATLAS_COLS) * TEX_TILE;
+  const sy = Math.floor(sideIdx / ATLAS_COLS) * TEX_TILE;
+  ctx.drawImage(atlasCanvas, tx, ty, 16, 16, 1, 1, 16, 11);
+  ctx.drawImage(atlasCanvas, sx, sy, 16, 16, 1, 12, 16, 11);
+  return c.toDataURL();
+}
+
+let cachedAtlas3D: VoxelAtlas3D | null = null;
+
+export function getVoxelAtlas3D(): VoxelAtlas3D {
+  if (cachedAtlas3D) return cachedAtlas3D;
+
+  // 1. Bake 256x256 Block Texture Atlas
+  const blockBuf = new Uint32Array(BLOCK_ATLAS_SIZE * BLOCK_ATLAS_SIZE);
+  const blockTopUV = {} as Record<BlockId, UVRect>;
+  const blockSideUV = {} as Record<BlockId, UVRect>;
+  const blockIcons = {} as Record<BlockId, string>;
+
+  let nextTile = 0;
+  const topTileMap = new Map<BlockId, number>();
+  const sideTileMap = new Map<BlockId, number>();
+
+  for (let id = 1; id <= BlockId.BEDROCK; id++) {
+    const bid = id as BlockId;
+    const tIdx = nextTile++;
+    const sIdx = nextTile++;
+    paintBlockFace(blockBuf, tIdx, bid, 'top');
+    paintBlockFace(blockBuf, sIdx, bid, 'side');
+    blockTopUV[bid] = tileUV(tIdx);
+    blockSideUV[bid] = tileUV(sIdx);
+    topTileMap.set(bid, tIdx);
+    sideTileMap.set(bid, sIdx);
+  }
+
+  const blockAtlasCanvas = document.createElement('canvas');
+  blockAtlasCanvas.width = BLOCK_ATLAS_SIZE;
+  blockAtlasCanvas.height = BLOCK_ATLAS_SIZE;
+  const bctx = blockAtlasCanvas.getContext('2d')!;
+  const bimg = bctx.createImageData(BLOCK_ATLAS_SIZE, BLOCK_ATLAS_SIZE);
+  new Uint32Array(bimg.data.buffer).set(blockBuf);
+  bctx.putImageData(bimg, 0, 0);
+
+  for (let id = 1; id <= BlockId.BEDROCK; id++) {
+    const bid = id as BlockId;
+    blockIcons[bid] = makeBlockIcon(blockAtlasCanvas, topTileMap.get(bid)!, sideTileMap.get(bid)!);
+  }
+
+  // 2. Bake 512x256 Directional 3D Sprite-Stacked Billboard Atlas (16x8 grid of 32x32 cells)
+  const SW = 512;
+  const SH = 256;
+  const CELL = 32;
+  const spriteBuf = new Uint32Array(SW * SH);
+  let cellCursor = 0;
+
+  const blitCell = (pixels: Uint32Array): UVRect => {
+    const col = cellCursor % (SW / CELL);
+    const row = Math.floor(cellCursor / (SW / CELL));
+    cellCursor++;
+    const ox = col * CELL;
+    const oy = row * CELL;
+    for (let y = 0; y < CELL; y++) {
+      for (let x = 0; x < CELL; x++) {
+        spriteBuf[(oy + y) * SW + (ox + x)] = pixels[y * CELL + x];
       }
     }
-    stages.push(c);
-  }
-  return stages;
-}
-
-export interface VoxelAtlas {
-  blocks: Record<BlockId, BlockSprite>;
-  player: DirectionalSpriteSet;
-  slime: DirectionalSpriteSet;
-  sporeling: DirectionalSpriteSet;
-  golem: DirectionalSpriteSet;
-  torch: BakedSprite;
-  cracks: HTMLCanvasElement[];
-}
-
-let cachedAtlas: VoxelAtlas | null = null;
-
-export function getVoxelAtlas(): VoxelAtlas {
-  if (cachedAtlas) return cachedAtlas;
-
-  const blocks = {} as Record<BlockId, BlockSprite>;
-  for (let id = 0; id <= BlockId.BEDROCK; id++) {
-    if (id === BlockId.AIR) continue;
-    blocks[id as BlockId] = bakeBlockSprite(id as BlockId);
-  }
-
-  // Override torch icon with its sprite-stacked 3D torch
-  const torchSprite = bakeStackAngle(buildTorchGrid(), 0.4, 0.9, true, 0.78);
-  const tIcon = document.createElement('canvas');
-  tIcon.width = 18;
-  tIcon.height = 24;
-  const tctx = tIcon.getContext('2d')!;
-  tctx.imageSmoothingEnabled = false;
-  tctx.drawImage(torchSprite.canvas, Math.round(9 - torchSprite.pivotX), Math.round(18 - torchSprite.pivotY));
-  blocks[BlockId.TORCH].iconUrl = tIcon.toDataURL();
-
-  cachedAtlas = {
-    blocks,
-    player: bakeDirectional(buildPlayerGrid(), 16, 0.82),
-    slime: bakeDirectional(buildSlimeGrid(), 12, 0.85),
-    sporeling: bakeDirectional(buildSporelingGrid(), 12, 0.82),
-    golem: bakeDirectional(buildGolemGrid(), 12, 0.85),
-    torch: torchSprite,
-    cracks: bakeCrackStages(),
+    const pad = 0.25 / SW;
+    return {
+      u0: ox / SW + pad,
+      v0: oy / SH + pad,
+      u1: (ox + CELL) / SW - pad,
+      v1: (oy + CELL) / SH - pad,
+    };
   };
-  return cachedAtlas;
+
+  const bakeDirSet = (grid: StackGrid, angles = 12): SpriteCell[] => {
+    const out: SpriteCell[] = [];
+    for (let i = 0; i < angles; i++) {
+      const ang = (i / angles) * Math.PI * 2;
+      const { normal, flash } = bakeBillboardAngle(grid, ang, CELL, CELL);
+      out.push({
+        uv: blitCell(normal),
+        flashUv: blitCell(flash),
+        aspect: 1,
+      });
+    }
+    return out;
+  };
+
+  const slimeFrames = bakeDirSet(buildSlimeGrid(), 12);
+  const sporelingFrames = bakeDirSet(buildSporelingGrid(), 12);
+  const golemFrames = bakeDirSet(buildGolemGrid(), 12);
+
+  const torchBaked = bakeBillboardAngle(buildTorchGrid(), 0.4, CELL, CELL);
+  const torchCell: SpriteCell = {
+    uv: blitCell(torchBaked.normal),
+    flashUv: blitCell(torchBaked.flash),
+    aspect: 1,
+  };
+
+  const spriteAtlasCanvas = document.createElement('canvas');
+  spriteAtlasCanvas.width = SW;
+  spriteAtlasCanvas.height = SH;
+  const sctx = spriteAtlasCanvas.getContext('2d')!;
+  const simg = sctx.createImageData(SW, SH);
+  new Uint32Array(simg.data.buffer).set(spriteBuf);
+  sctx.putImageData(simg, 0, 0);
+
+  // Override torch hotbar icon with its sprite-stacked 3D torch
+  const tIcon = document.createElement('canvas');
+  tIcon.width = CELL;
+  tIcon.height = CELL;
+  const tctx = tIcon.getContext('2d')!;
+  const timg = tctx.createImageData(CELL, CELL);
+  new Uint32Array(timg.data.buffer).set(torchBaked.normal);
+  tctx.putImageData(timg, 0, 0);
+  blockIcons[BlockId.TORCH] = tIcon.toDataURL();
+
+  cachedAtlas3D = {
+    blockAtlasCanvas,
+    spriteAtlasCanvas,
+    blockTopUV,
+    blockSideUV,
+    blockIcons,
+    slimeFrames,
+    sporelingFrames,
+    golemFrames,
+    torchCell,
+  };
+  return cachedAtlas3D;
 }

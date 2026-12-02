@@ -1,11 +1,12 @@
-// VOXEL-SPORE // Entry Point, HUD Sync, Crafting UI & Mobile Touch Controls
+// VOXEL-SPORE 3D // Entry Point, Pointer Lock, Mobile Drag-Look & HUD Sync
 import { VoxelEngine } from './engine';
 import { BLOCK_DEFS, CRAFT_RECIPES } from './types';
-import { getVoxelAtlas } from './pixelArt';
+import { getVoxelAtlas3D } from './pixelArt';
 import { soundEngine } from './audio';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
-const engine = new VoxelEngine(canvas);
+const overlayCanvas = document.getElementById('overlay-canvas') as HTMLCanvasElement;
+const engine = new VoxelEngine(canvas, overlayCanvas);
 
 // HUD DOM refs
 const hudTopLeft = document.getElementById('hud-top-left')!;
@@ -16,6 +17,7 @@ const titleOverlay = document.getElementById('title-overlay')!;
 const craftModal = document.getElementById('craft-modal')!;
 const craftList = document.getElementById('craft-list')!;
 const hotbarSlots = document.getElementById('hotbar-slots')!;
+const toastBanner = document.getElementById('toast-banner')!;
 
 const elMode = document.getElementById('hud-mode')!;
 const elFps = document.getElementById('hud-fps')!;
@@ -24,7 +26,6 @@ const elHpText = document.getElementById('hud-hp-text')!;
 const elCoords = document.getElementById('hud-coords')!;
 const elClock = document.getElementById('hud-clock')!;
 const elSelectedName = document.getElementById('hud-selected-name')!;
-const btnTouchMode = document.getElementById('btn-touch-mode')!;
 
 const isTouchDevice = () =>
   'ontouchstart' in window || navigator.maxTouchPoints > 0 || window.innerWidth <= 820;
@@ -34,8 +35,16 @@ function updateTouchVisibility() {
   mobileControls.classList.toggle('hidden', !isTouchDevice());
 }
 
+let toastTimer = 0;
+function showToast(msg: string) {
+  toastBanner.textContent = msg;
+  toastBanner.classList.remove('hidden');
+  window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => toastBanner.classList.add('hidden'), 1800);
+}
+
 function renderHotbar() {
-  const atlas = getVoxelAtlas();
+  const atlas = getVoxelAtlas3D();
   hotbarSlots.innerHTML = '';
   const slots = engine.player.hotbar;
   slots.forEach((slot, idx) => {
@@ -48,7 +57,7 @@ function renderHotbar() {
 
     if (slot && slot.count > 0) {
       const img = document.createElement('img');
-      img.src = atlas.blocks[slot.block].iconUrl;
+      img.src = atlas.blockIcons[slot.block];
       img.alt = BLOCK_DEFS[slot.block].name;
       div.appendChild(img);
 
@@ -70,14 +79,14 @@ function renderHotbar() {
 }
 
 function renderCraftMenu() {
-  const atlas = getVoxelAtlas();
+  const atlas = getVoxelAtlas3D();
   craftList.innerHTML = '';
   for (const r of CRAFT_RECIPES) {
     const row = document.createElement('div');
     row.className = 'craft-row';
 
     const img = document.createElement('img');
-    img.src = atlas.blocks[r.result].iconUrl;
+    img.src = atlas.blockIcons[r.result];
     row.appendChild(img);
 
     const info = document.createElement('div');
@@ -112,8 +121,9 @@ function toggleCrafting(force?: boolean) {
   engine.craftingOpen = force !== undefined ? force : !engine.craftingOpen;
   craftModal.classList.toggle('hidden', !engine.craftingOpen);
   if (engine.craftingOpen) {
-    engine.pointer.left = false;
-    engine.pointer.right = false;
+    engine.actionMine = false;
+    engine.actionPlace = false;
+    if (document.pointerLockElement) document.exitPointerLock?.();
     renderCraftMenu();
   }
 }
@@ -127,30 +137,20 @@ function updateHud() {
   const hpPct = Math.max(0, Math.min(100, (p.hp / p.maxHp) * 100));
   elHpFill.style.width = `${hpPct}%`;
   elHpFill.style.background = hpPct < 30 ? 'var(--crimson)' : 'var(--emerald)';
-  elHpText.textContent = p.creative ? 'INVINCIBLE' : `HP ${Math.round(p.hp)} / ${p.maxHp}`;
+  elHpText.textContent = p.creative ? 'CREATIVE FLY' : `HP ${Math.round(p.hp)} / ${p.maxHp}`;
 
   elCoords.textContent = `X:${Math.floor(p.x)} Y:${Math.floor(p.y)} Z:${Math.floor(p.z)}`;
   const isNight = engine.getNightFactor() > 0.4;
   elClock.textContent = `${isNight ? '☾' : '☀'} ${engine.getClockString()}`;
 }
 
-function syncTouchModeButton() {
-  if (engine.buildMode === 'mine') {
-    btnTouchMode.textContent = '⛏ MINE';
-    btnTouchMode.className = 'touch-btn mine-active';
-  } else {
-    btnTouchMode.textContent = '▣ PLACE';
-    btnTouchMode.className = 'touch-btn place-active';
-  }
-}
-
 engine.onHudUpdate = updateHud;
+engine.onToast = showToast;
 engine.onHotbarChange = () => {
   renderHotbar();
   if (engine.craftingOpen) renderCraftMenu();
 };
 
-// Start Game Buttons
 function beginGame(creative: boolean) {
   if (creative && !engine.player.creative) engine.toggleCreative();
   titleOverlay.classList.add('hidden');
@@ -159,6 +159,9 @@ function beginGame(creative: boolean) {
   hudBottom.classList.remove('hidden');
   engine.start();
   updateTouchVisibility();
+  if (!isTouchDevice()) {
+    canvas.requestPointerLock?.();
+  }
 }
 
 document.getElementById('btn-play')!.addEventListener('click', () => beginGame(false));
@@ -173,16 +176,25 @@ document.getElementById('btn-audio')!.addEventListener('click', ev => {
   soundEngine.enabled = !soundEngine.enabled;
   (ev.currentTarget as HTMLButtonElement).textContent = soundEngine.enabled ? 'SFX' : 'MUTE';
 });
-document.getElementById('btn-reset')!.addEventListener('click', () => {
-  engine.resetWorld();
-});
+document.getElementById('btn-reset')!.addEventListener('click', () => engine.resetWorld());
 
-// Mobile Buttons
-btnTouchMode.addEventListener('pointerdown', ev => {
+// Mobile Action Buttons
+const btnMine = document.getElementById('btn-touch-mine')!;
+btnMine.addEventListener('pointerdown', ev => {
   ev.stopPropagation();
-  engine.buildMode = engine.buildMode === 'mine' ? 'place' : 'mine';
-  syncTouchModeButton();
+  engine.actionMine = true;
 });
+btnMine.addEventListener('pointerup', () => (engine.actionMine = false));
+btnMine.addEventListener('pointercancel', () => (engine.actionMine = false));
+btnMine.addEventListener('pointerleave', () => (engine.actionMine = false));
+
+const btnPlace = document.getElementById('btn-touch-place')!;
+btnPlace.addEventListener('pointerdown', ev => {
+  ev.stopPropagation();
+  engine.actionPlace = true;
+});
+btnPlace.addEventListener('pointerup', () => (engine.actionPlace = false));
+btnPlace.addEventListener('pointercancel', () => (engine.actionPlace = false));
 
 document.getElementById('btn-touch-jump')!.addEventListener('pointerdown', ev => {
   ev.stopPropagation();
@@ -218,12 +230,10 @@ joyZone.addEventListener('pointerdown', ev => {
   joyZone.setPointerCapture(ev.pointerId);
   updateJoy(ev.clientX, ev.clientY);
 });
-
 joyZone.addEventListener('pointermove', ev => {
   if (ev.pointerId !== joyPointerId) return;
   updateJoy(ev.clientX, ev.clientY);
 });
-
 function releaseJoy(ev: PointerEvent) {
   if (ev.pointerId !== joyPointerId) return;
   joyPointerId = null;
@@ -235,39 +245,76 @@ function releaseJoy(ev: PointerEvent) {
 joyZone.addEventListener('pointerup', releaseJoy);
 joyZone.addEventListener('pointercancel', releaseJoy);
 
-// Canvas Pointer Controls (Mouse + Touch Tap/Hold on Voxels!)
-let canvasPointerId: number | null = null;
+// Desktop Pointer Lock + Mobile Touch Drag-to-Look on Canvas!
+document.addEventListener('pointerlockchange', () => {
+  engine.pointerLocked = document.pointerLockElement === canvas;
+  if (!engine.pointerLocked) {
+    engine.actionMine = false;
+    engine.actionPlace = false;
+  }
+});
+
+let lookPointerId: number | null = null;
+let lastLookX = 0;
+let lastLookY = 0;
 
 canvas.addEventListener('contextmenu', ev => ev.preventDefault());
 
 canvas.addEventListener('pointerdown', ev => {
   if (!engine.running || engine.craftingOpen) return;
-  canvasPointerId = ev.pointerId;
-  engine.pointer.x = ev.clientX;
-  engine.pointer.y = ev.clientY;
-  engine.pointer.active = true;
-  if (ev.button === 2) {
-    engine.pointer.right = true;
+
+  if (ev.pointerType === 'mouse') {
+    if (!engine.pointerLocked) {
+      canvas.requestPointerLock?.();
+    }
+    if (ev.button === 2) {
+      engine.actionPlace = true;
+    } else if (ev.button === 0) {
+      engine.actionMine = true;
+    }
+    // Also allow click-drag look fallback if pointer lock isn't active
+    lookPointerId = ev.pointerId;
+    lastLookX = ev.clientX;
+    lastLookY = ev.clientY;
   } else {
-    engine.pointer.left = true;
+    // Touch drag anywhere on canvas rotates the 3D camera!
+    lookPointerId = ev.pointerId;
+    lastLookX = ev.clientX;
+    lastLookY = ev.clientY;
+    canvas.setPointerCapture(ev.pointerId);
+  }
+});
+
+window.addEventListener('mousemove', ev => {
+  if (!engine.running || engine.craftingOpen) return;
+  if (engine.pointerLocked) {
+    engine.rotateLook(ev.movementX * 0.0028, ev.movementY * 0.0028);
   }
 });
 
 canvas.addEventListener('pointermove', ev => {
-  if (ev.pointerType === 'mouse' || ev.pointerId === canvasPointerId) {
-    engine.pointer.x = ev.clientX;
-    engine.pointer.y = ev.clientY;
-    engine.pointer.active = true;
+  if (!engine.running || engine.craftingOpen) return;
+  if (ev.pointerId === lookPointerId && !engine.pointerLocked) {
+    const dx = ev.clientX - lastLookX;
+    const dy = ev.clientY - lastLookY;
+    lastLookX = ev.clientX;
+    lastLookY = ev.clientY;
+    const sens = ev.pointerType === 'touch' ? 0.0065 : 0.004;
+    engine.rotateLook(dx * sens, dy * sens);
   }
 });
 
 window.addEventListener('pointerup', ev => {
-  if (ev.pointerId === canvasPointerId || ev.pointerType === 'mouse') {
-    engine.pointer.left = false;
-    engine.pointer.right = false;
-    if (ev.pointerType !== 'mouse') engine.pointer.active = false;
-    canvasPointerId = null;
+  if (ev.pointerType === 'mouse') {
+    engine.actionMine = false;
+    engine.actionPlace = false;
   }
+  if (ev.pointerId === lookPointerId) {
+    lookPointerId = null;
+  }
+});
+canvas.addEventListener('pointercancel', ev => {
+  if (ev.pointerId === lookPointerId) lookPointerId = null;
 });
 
 // Keyboard Controls
@@ -277,7 +324,7 @@ window.addEventListener('keydown', ev => {
 
   if (ev.code === 'Space') {
     ev.preventDefault();
-    engine.triggerJump();
+    if (!engine.player.flying) engine.triggerJump();
   } else if (ev.code === 'KeyE' || ev.code === 'KeyC') {
     toggleCrafting();
   } else if (ev.code === 'Escape' && engine.craftingOpen) {
@@ -314,6 +361,6 @@ window.addEventListener('resize', () => {
   updateTouchVisibility();
 });
 
-// Render a live preview frame of the voxel world behind the title card!
+// Start live 3D orbiting preview behind title screen
 engine.start();
 engine.running = false;

@@ -1,20 +1,31 @@
-// VOXEL-SPORE // Ultra-Fast Chunked 2.5D Voxel World & Procedural Terrain Generator
-// Flat Uint8Array storage (2.5 KB/chunk) + cached heightmaps + delta-only persistence.
+// VOXEL-SPORE 3D // Chunked 3D Voxel World (16x16x24) + Fast 3D DDA Raycasting
+// Flat Uint8Array storage (6 KB/chunk), dirty-mesh tracking, & delta-only persistence.
 import { BLOCK_DEFS, BlockId } from './types';
 
 export const CHUNK_SIZE = 16;
-export const WORLD_H = 10; // z = 0 (bedrock) .. 9 (sky build cap)
-export const SEA_LEVEL = 2;
+export const WORLD_H = 24; // y = 0 (bedrock) .. 23 (sky build cap)
+export const SEA_LEVEL = 5;
 
 export interface Chunk {
   cx: number;
-  cy: number;
+  cz: number;
   blocks: Uint8Array; // size = CHUNK_SIZE * CHUNK_SIZE * WORLD_H
-  heightMap: Uint8Array; // highest non-air z per (lx, ly)
+  heightMap: Uint8Array;
+  meshDirty: boolean;
 }
 
-function hash2D(x: number, y: number, seed: number): number {
-  let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041);
+export interface RaycastHit {
+  tx: number;
+  ty: number;
+  tz: number;
+  nx: number; // hit face normal (-1, 0, or 1)
+  ny: number;
+  nz: number;
+  dist: number;
+}
+
+function hash2D(x: number, z: number, seed: number): number {
+  let n = Math.imul(x, 374761393) + Math.imul(z, 668265263) + Math.imul(seed, 1442695041);
   n = (n ^ (n >>> 13)) >>> 0;
   n = Math.imul(n, 1274126177) >>> 0;
   return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
@@ -24,29 +35,29 @@ function smoothstep(t: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function valueNoise2D(x: number, y: number, seed: number): number {
+function valueNoise2D(x: number, z: number, seed: number): number {
   const ix = Math.floor(x);
-  const iy = Math.floor(y);
+  const iz = Math.floor(z);
   const fx = smoothstep(x - ix);
-  const fy = smoothstep(y - iy);
+  const fz = smoothstep(z - iz);
 
-  const v00 = hash2D(ix, iy, seed);
-  const v10 = hash2D(ix + 1, iy, seed);
-  const v01 = hash2D(ix, iy + 1, seed);
-  const v11 = hash2D(ix + 1, iy + 1, seed);
+  const v00 = hash2D(ix, iz, seed);
+  const v10 = hash2D(ix + 1, iz, seed);
+  const v01 = hash2D(ix, iz + 1, seed);
+  const v11 = hash2D(ix + 1, iz + 1, seed);
 
   const a = v00 + (v10 - v00) * fx;
   const b = v01 + (v11 - v01) * fx;
-  return a + (b - a) * fy;
+  return a + (b - a) * fz;
 }
 
-function fbm2D(x: number, y: number, seed: number, octaves = 3): number {
+function fbm2D(x: number, z: number, seed: number, octaves = 3): number {
   let val = 0;
   let amp = 0.5;
   let freq = 1;
   let norm = 0;
   for (let i = 0; i < octaves; i++) {
-    val += valueNoise2D(x * freq, y * freq, seed + i * 101) * amp;
+    val += valueNoise2D(x * freq, z * freq, seed + i * 101) * amp;
     norm += amp;
     amp *= 0.5;
     freq *= 2.02;
@@ -56,7 +67,7 @@ function fbm2D(x: number, y: number, seed: number, octaves = 3): number {
 
 export class VoxelWorld {
   readonly seed: number;
-  private chunks = new Map<string, Chunk>();
+  chunks = new Map<string, Chunk>();
   private edits = new Map<string, BlockId>();
   dirtyForSave = false;
 
@@ -64,194 +75,213 @@ export class VoxelWorld {
     this.seed = seed;
   }
 
-  private chunkKey(cx: number, cy: number): string {
-    return `${cx},${cy}`;
+  chunkKey(cx: number, cz: number): string {
+    return `${cx},${cz}`;
   }
 
   private editKey(tx: number, ty: number, tz: number): string {
     return `${tx},${ty},${tz}`;
   }
 
-  private blockIndex(lx: number, ly: number, z: number): number {
-    return (z * CHUNK_SIZE + ly) * CHUNK_SIZE + lx;
+  blockIndex(lx: number, y: number, lz: number): number {
+    return (y * CHUNK_SIZE + lz) * CHUNK_SIZE + lx;
   }
 
-  getChunk(cx: number, cy: number): Chunk {
-    const key = this.chunkKey(cx, cy);
+  getChunk(cx: number, cz: number): Chunk {
+    const key = this.chunkKey(cx, cz);
     let ch = this.chunks.get(key);
     if (!ch) {
-      ch = this.generateChunk(cx, cy);
+      ch = this.generateChunk(cx, cz);
       this.chunks.set(key, ch);
+      // Mark adjacent loaded chunks dirty so chunk-border faces cull cleanly
+      this.markChunkDirty(cx - 1, cz);
+      this.markChunkDirty(cx + 1, cz);
+      this.markChunkDirty(cx, cz - 1);
+      this.markChunkDirty(cx, cz + 1);
     }
     return ch;
   }
 
-  private generateChunk(cx: number, cy: number): Chunk {
+  markChunkDirty(cx: number, cz: number): void {
+    const ch = this.chunks.get(this.chunkKey(cx, cz));
+    if (ch) ch.meshDirty = true;
+  }
+
+  private generateChunk(cx: number, cz: number): Chunk {
     const blocks = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE * WORLD_H);
     const heightMap = new Uint8Array(CHUNK_SIZE * CHUNK_SIZE);
 
     const baseX = cx * CHUNK_SIZE;
-    const baseY = cy * CHUNK_SIZE;
+    const baseZ = cz * CHUNK_SIZE;
 
-    // 1. Base terrain, biomes, water & ores
-    for (let ly = 0; ly < CHUNK_SIZE; ly++) {
-      const wy = baseY + ly;
+    for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+      const wz = baseZ + lz;
       for (let lx = 0; lx < CHUNK_SIZE; lx++) {
         const wx = baseX + lx;
+        const distSpawn = Math.hypot(wx, wz);
 
-        // Keep spawn clearing gentle & walkable around (0, 0)
-        const distSpawn = Math.hypot(wx, wy);
-        const rawElev = fbm2D(wx * 0.045, wy * 0.045, this.seed, 3);
-        const biomeVal = fbm2D(wx * 0.028 + 31.7, wy * 0.028 - 17.3, this.seed + 777, 2);
-        const isSporeBiome = biomeVal > 0.64 && distSpawn > 10;
+        const rawElev = fbm2D(wx * 0.036, wz * 0.036, this.seed, 3);
+        const ridge = fbm2D(wx * 0.075 + 19, wz * 0.075 - 11, this.seed + 311, 2);
+        const biomeVal = fbm2D(wx * 0.025 + 31.7, wz * 0.025 - 17.3, this.seed + 777, 2);
+        const isSporeBiome = biomeVal > 0.62 && distSpawn > 10;
 
-        let h = Math.round(1 + rawElev * 4.8);
+        let h = Math.round(3 + rawElev * 9.5 + (ridge > 0.68 ? (ridge - 0.68) * 10 : 0));
         if (distSpawn < 7) {
-          h = 3; // flat safe spawn plateau
+          h = 7; // flat safe spawn clearing
         }
-        h = Math.max(1, Math.min(6, h));
+        h = Math.max(2, Math.min(15, h));
 
-        // z = 0 is always bedrock
-        blocks[this.blockIndex(lx, ly, 0)] = BlockId.BEDROCK;
+        blocks[this.blockIndex(lx, 0, lz)] = BlockId.BEDROCK;
 
-        for (let z = 1; z <= h; z++) {
+        for (let y = 1; y <= h; y++) {
           let b: BlockId;
-          if (z === h) {
-            if (h <= SEA_LEVEL) {
-              b = BlockId.SAND;
-            } else if (h >= 5) {
-              b = BlockId.STONE;
-            } else if (isSporeBiome) {
-              b = BlockId.SPORE_GRASS;
-            } else {
-              b = BlockId.GRASS;
-            }
-          } else if (z >= h - 1 && h <= 4) {
+          if (y === h) {
+            if (h <= SEA_LEVEL) b = BlockId.SAND;
+            else if (h >= 12) b = BlockId.STONE;
+            else if (isSporeBiome) b = BlockId.SPORE_GRASS;
+            else b = BlockId.GRASS;
+          } else if (y >= h - 2 && h <= 11) {
             b = h <= SEA_LEVEL ? BlockId.SAND : BlockId.DIRT;
           } else {
             b = BlockId.STONE;
           }
 
-          // Sprinkle ores into stone layers & cliffs
           if (b === BlockId.STONE) {
-            const r = hash2D(wx * 7 + z * 13, wy * 11 - z * 5, this.seed + 999);
-            if (r > 0.945) b = BlockId.CRYSTAL_ORE;
-            else if (r > 0.90) b = BlockId.GOLD_ORE;
-            else if (r > 0.82) b = BlockId.COAL_ORE;
+            const r = hash2D(wx * 7 + y * 13, wz * 11 - y * 5, this.seed + 999);
+            if (r > 0.94) b = BlockId.CRYSTAL_ORE;
+            else if (r > 0.895) b = BlockId.GOLD_ORE;
+            else if (r > 0.81) b = BlockId.COAL_ORE;
           }
 
-          blocks[this.blockIndex(lx, ly, z)] = b;
+          blocks[this.blockIndex(lx, y, lz)] = b;
         }
 
-        // Fill water up to SEA_LEVEL
         if (h < SEA_LEVEL) {
-          for (let z = h + 1; z <= SEA_LEVEL; z++) {
-            blocks[this.blockIndex(lx, ly, z)] = BlockId.WATER;
+          for (let y = h + 1; y <= SEA_LEVEL; y++) {
+            blocks[this.blockIndex(lx, y, lz)] = BlockId.WATER;
           }
-          heightMap[ly * CHUNK_SIZE + lx] = SEA_LEVEL;
+          heightMap[lz * CHUNK_SIZE + lx] = SEA_LEVEL;
         } else {
-          heightMap[ly * CHUNK_SIZE + lx] = h;
+          heightMap[lz * CHUNK_SIZE + lx] = h;
         }
       }
     }
 
-    // 2. Procedural Voxel Trees & Cyber-Crystal Spires
-    for (let ly = 2; ly < CHUNK_SIZE - 2; ly++) {
-      const wy = baseY + ly;
+    // Procedural 3D Voxel Trees & Cyber-Crystal Spires
+    for (let lz = 2; lz < CHUNK_SIZE - 2; lz++) {
+      const wz = baseZ + lz;
       for (let lx = 2; lx < CHUNK_SIZE - 2; lx++) {
         const wx = baseX + lx;
-        if (Math.hypot(wx, wy) < 5) continue;
+        if (Math.hypot(wx, wz) < 5) continue;
 
-        const topZ = heightMap[ly * CHUNK_SIZE + lx];
-        if (topZ < 3 || topZ > 4) continue;
-        const surf = blocks[this.blockIndex(lx, ly, topZ)];
+        const topY = heightMap[lz * CHUNK_SIZE + lx];
+        if (topY <= SEA_LEVEL || topY > 12) continue;
+        const surf = blocks[this.blockIndex(lx, topY, lz)];
         if (surf !== BlockId.GRASS && surf !== BlockId.SPORE_GRASS) continue;
 
-        const r = hash2D(wx, wy, this.seed + 555);
-        if (surf === BlockId.GRASS && r > 0.968) {
-          // Oak tree: 2-block trunk + 3x3 leafy crown
-          const trunkH = r > 0.985 ? 3 : 2;
-          for (let tz = 1; tz <= trunkH; tz++) {
-            if (topZ + tz < WORLD_H) {
-              blocks[this.blockIndex(lx, ly, topZ + tz)] = BlockId.WOOD;
+        const r = hash2D(wx, wz, this.seed + 555);
+        if (surf === BlockId.GRASS && r > 0.972) {
+          const trunkH = r > 0.986 ? 4 : 3;
+          for (let ty = 1; ty <= trunkH; ty++) {
+            if (topY + ty < WORLD_H) {
+              blocks[this.blockIndex(lx, topY + ty, lz)] = BlockId.WOOD;
             }
           }
-          const crownZ = topZ + trunkH;
-          for (let dy = -1; dy <= 1; dy++) {
+          const crownY = topY + trunkH;
+          for (let dz = -1; dz <= 1; dz++) {
             for (let dx = -1; dx <= 1; dx++) {
-              if (crownZ < WORLD_H) {
-                if (dx !== 0 || dy !== 0) {
-                  blocks[this.blockIndex(lx + dx, ly + dy, crownZ)] = BlockId.LEAVES;
-                }
+              if (crownY < WORLD_H && (dx !== 0 || dz !== 0)) {
+                blocks[this.blockIndex(lx + dx, crownY, lz + dz)] = BlockId.LEAVES;
               }
-              if (crownZ + 1 < WORLD_H && Math.abs(dx) + Math.abs(dy) <= 1) {
-                blocks[this.blockIndex(lx + dx, ly + dy, crownZ + 1)] = BlockId.LEAVES;
+              if (crownY + 1 < WORLD_H) {
+                blocks[this.blockIndex(lx + dx, crownY + 1, lz + dz)] = BlockId.LEAVES;
+              }
+              if (crownY + 2 < WORLD_H && Math.abs(dx) + Math.abs(dz) <= 1) {
+                blocks[this.blockIndex(lx + dx, crownY + 2, lz + dz)] = BlockId.LEAVES;
               }
             }
           }
-        } else if (surf === BlockId.SPORE_GRASS && r > 0.972) {
-          // Bioluminescent Cyber-Crystal spire!
-          if (topZ + 1 < WORLD_H) blocks[this.blockIndex(lx, ly, topZ + 1)] = BlockId.CRYSTAL_ORE;
-          if (r > 0.986 && topZ + 2 < WORLD_H) blocks[this.blockIndex(lx, ly, topZ + 2)] = BlockId.CRYSTAL_ORE;
+        } else if (surf === BlockId.SPORE_GRASS && r > 0.974) {
+          if (topY + 1 < WORLD_H) blocks[this.blockIndex(lx, topY + 1, lz)] = BlockId.CRYSTAL_ORE;
+          if (topY + 2 < WORLD_H) blocks[this.blockIndex(lx, topY + 2, lz)] = BlockId.CRYSTAL_ORE;
+          if (r > 0.988 && topY + 3 < WORLD_H) blocks[this.blockIndex(lx, topY + 3, lz)] = BlockId.CRYSTAL_ORE;
         }
       }
     }
 
-    // 3. Recompute heightmap & apply any saved player edits inside this chunk
-    for (let ly = 0; ly < CHUNK_SIZE; ly++) {
-      const wy = baseY + ly;
+    // Apply saved edits & refresh heightmap
+    for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+      const wz = baseZ + lz;
       for (let lx = 0; lx < CHUNK_SIZE; lx++) {
         const wx = baseX + lx;
-        for (let z = 0; z < WORLD_H; z++) {
-          const ek = this.editKey(wx, wy, z);
-          const edited = this.edits.get(ek);
+        for (let y = 0; y < WORLD_H; y++) {
+          const edited = this.edits.get(this.editKey(wx, y, wz));
           if (edited !== undefined) {
-            blocks[this.blockIndex(lx, ly, z)] = edited;
+            blocks[this.blockIndex(lx, y, lz)] = edited;
           }
         }
         let top = 0;
-        for (let z = WORLD_H - 1; z >= 0; z--) {
-          if (blocks[this.blockIndex(lx, ly, z)] !== BlockId.AIR) {
-            top = z;
+        for (let y = WORLD_H - 1; y >= 0; y--) {
+          if (blocks[this.blockIndex(lx, y, lz)] !== BlockId.AIR) {
+            top = y;
             break;
           }
         }
-        heightMap[ly * CHUNK_SIZE + lx] = top;
+        heightMap[lz * CHUNK_SIZE + lx] = top;
       }
     }
 
-    return { cx, cy, blocks, heightMap };
+    return { cx, cz, blocks, heightMap, meshDirty: true };
   }
 
   getBlock(tx: number, ty: number, tz: number): BlockId {
-    if (tz < 0) return BlockId.BEDROCK;
-    if (tz >= WORLD_H) return BlockId.AIR;
+    if (ty < 0) return BlockId.BEDROCK;
+    if (ty >= WORLD_H) return BlockId.AIR;
     const cx = Math.floor(tx / CHUNK_SIZE);
-    const cy = Math.floor(ty / CHUNK_SIZE);
+    const cz = Math.floor(tz / CHUNK_SIZE);
     const lx = ((tx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-    const ly = ((ty % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-    const ch = this.getChunk(cx, cy);
-    return ch.blocks[this.blockIndex(lx, ly, tz)] as BlockId;
+    const lz = ((tz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const ch = this.getChunk(cx, cz);
+    return ch.blocks[this.blockIndex(lx, ty, lz)] as BlockId;
+  }
+
+  /** Non-generating fast lookup for meshing borders */
+  peekBlock(tx: number, ty: number, tz: number): BlockId {
+    if (ty < 0) return BlockId.BEDROCK;
+    if (ty >= WORLD_H) return BlockId.AIR;
+    const cx = Math.floor(tx / CHUNK_SIZE);
+    const cz = Math.floor(tz / CHUNK_SIZE);
+    const ch = this.chunks.get(this.chunkKey(cx, cz));
+    if (!ch) return BlockId.AIR;
+    const lx = ((tx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const lz = ((tz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    return ch.blocks[this.blockIndex(lx, ty, lz)] as BlockId;
   }
 
   setBlock(tx: number, ty: number, tz: number, block: BlockId, recordEdit = true): void {
-    if (tz <= 0 || tz >= WORLD_H) return; // keep bedrock intact
+    if (ty <= 0 || ty >= WORLD_H) return;
     const cx = Math.floor(tx / CHUNK_SIZE);
-    const cy = Math.floor(ty / CHUNK_SIZE);
+    const cz = Math.floor(tz / CHUNK_SIZE);
     const lx = ((tx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-    const ly = ((ty % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-    const ch = this.getChunk(cx, cy);
-    ch.blocks[this.blockIndex(lx, ly, tz)] = block;
+    const lz = ((tz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    const ch = this.getChunk(cx, cz);
+    ch.blocks[this.blockIndex(lx, ty, lz)] = block;
+    ch.meshDirty = true;
 
-    // Update column heightMap
+    // Mark neighbor chunks dirty if editing on a chunk boundary
+    if (lx === 0) this.markChunkDirty(cx - 1, cz);
+    if (lx === CHUNK_SIZE - 1) this.markChunkDirty(cx + 1, cz);
+    if (lz === 0) this.markChunkDirty(cx, cz - 1);
+    if (lz === CHUNK_SIZE - 1) this.markChunkDirty(cx, cz + 1);
+
     let top = 0;
-    for (let z = WORLD_H - 1; z >= 0; z--) {
-      if (ch.blocks[this.blockIndex(lx, ly, z)] !== BlockId.AIR) {
-        top = z;
+    for (let y = WORLD_H - 1; y >= 0; y--) {
+      if (ch.blocks[this.blockIndex(lx, y, lz)] !== BlockId.AIR) {
+        top = y;
         break;
       }
     }
-    ch.heightMap[ly * CHUNK_SIZE + lx] = top;
+    ch.heightMap[lz * CHUNK_SIZE + lx] = top;
 
     if (recordEdit) {
       this.edits.set(this.editKey(tx, ty, tz), block);
@@ -259,20 +289,19 @@ export class VoxelWorld {
     }
   }
 
-  getTopZ(tx: number, ty: number): number {
+  getTopY(tx: number, tz: number): number {
     const cx = Math.floor(tx / CHUNK_SIZE);
-    const cy = Math.floor(ty / CHUNK_SIZE);
+    const cz = Math.floor(tz / CHUNK_SIZE);
     const lx = ((tx % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-    const ly = ((ty % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
-    return this.getChunk(cx, cy).heightMap[ly * CHUNK_SIZE + lx];
+    const lz = ((tz % CHUNK_SIZE) + CHUNK_SIZE) % CHUNK_SIZE;
+    return this.getChunk(cx, cz).heightMap[lz * CHUNK_SIZE + lx];
   }
 
-  /** Highest solid ground elevation (player stands at topSolidZ + 1) */
-  getGroundHeight(tx: number, ty: number): number {
-    const top = this.getTopZ(tx, ty);
-    for (let z = top; z >= 0; z--) {
-      const b = this.getBlock(tx, ty, z);
-      if (BLOCK_DEFS[b].solid) return z + 1;
+  getGroundHeight(tx: number, tz: number): number {
+    const top = this.getTopY(tx, tz);
+    for (let y = top; y >= 0; y--) {
+      const b = this.getBlock(tx, y, tz);
+      if (BLOCK_DEFS[b].solid) return y + 1;
     }
     return 1;
   }
@@ -281,13 +310,82 @@ export class VoxelWorld {
     return BLOCK_DEFS[this.getBlock(tx, ty, tz)].solid;
   }
 
-  /** Evict far-away chunks so mobile RAM stays tiny */
-  pruneFarChunks(centerX: number, centerY: number, keepRadius = 5): void {
+  /** Exact 3D Amanatides-Woo DDA Voxel Raycast returning hit block + exact face normal! */
+  raycast(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    maxDist = 5.5
+  ): RaycastHit | null {
+    let tx = Math.floor(ox);
+    let ty = Math.floor(oy);
+    let tz = Math.floor(oz);
+
+    const stepX = dx > 0 ? 1 : -1;
+    const stepY = dy > 0 ? 1 : -1;
+    const stepZ = dz > 0 ? 1 : -1;
+
+    const tDeltaX = dx !== 0 ? Math.abs(1 / dx) : 1e9;
+    const tDeltaY = dy !== 0 ? Math.abs(1 / dy) : 1e9;
+    const tDeltaZ = dz !== 0 ? Math.abs(1 / dz) : 1e9;
+
+    let tMaxX = dx !== 0 ? ((dx > 0 ? tx + 1 - ox : ox - tx) * tDeltaX) : 1e9;
+    let tMaxY = dy !== 0 ? ((dy > 0 ? ty + 1 - oy : oy - ty) * tDeltaY) : 1e9;
+    let tMaxZ = dz !== 0 ? ((dz > 0 ? tz + 1 - oz : oz - tz) * tDeltaZ) : 1e9;
+
+    let nx = 0;
+    let ny = 0;
+    let nz = 0;
+    let dist = 0;
+
+    for (let i = 0; i < 48; i++) {
+      if (tMaxX < tMaxY) {
+        if (tMaxX < tMaxZ) {
+          dist = tMaxX;
+          tx += stepX;
+          tMaxX += tDeltaX;
+          nx = -stepX; ny = 0; nz = 0;
+        } else {
+          dist = tMaxZ;
+          tz += stepZ;
+          tMaxZ += tDeltaZ;
+          nx = 0; ny = 0; nz = -stepZ;
+        }
+      } else {
+        if (tMaxY < tMaxZ) {
+          dist = tMaxY;
+          ty += stepY;
+          tMaxY += tDeltaY;
+          nx = 0; ny = -stepY; nz = 0;
+        } else {
+          dist = tMaxZ;
+          tz += stepZ;
+          tMaxZ += tDeltaZ;
+          nx = 0; ny = 0; nz = -stepZ;
+        }
+      }
+
+      if (dist > maxDist) return null;
+      if (ty < 0 || ty >= WORLD_H) continue;
+
+      const b = this.getBlock(tx, ty, tz);
+      if (b !== BlockId.AIR && b !== BlockId.WATER) {
+        return { tx, ty, tz, nx, ny, nz, dist };
+      }
+    }
+    return null;
+  }
+
+  pruneFarChunks(centerX: number, centerZ: number, keepRadius = 5, onEvict?: (key: string) => void): void {
     const pcx = Math.floor(centerX / CHUNK_SIZE);
-    const pcy = Math.floor(centerY / CHUNK_SIZE);
+    const pcz = Math.floor(centerZ / CHUNK_SIZE);
     for (const [key, ch] of this.chunks) {
-      if (Math.abs(ch.cx - pcx) > keepRadius || Math.abs(ch.cy - pcy) > keepRadius) {
+      if (Math.abs(ch.cx - pcx) > keepRadius || Math.abs(ch.cz - pcz) > keepRadius) {
         this.chunks.delete(key);
+        onEvict?.(key);
       }
     }
   }
@@ -302,9 +400,5 @@ export class VoxelWorld {
     for (const [k, v] of entries) {
       this.edits.set(k, v as BlockId);
     }
-  }
-
-  get loadedChunkCount(): number {
-    return this.chunks.size;
   }
 }
