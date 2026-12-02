@@ -268,29 +268,36 @@ function paintBlockFace(
 
       if (face === 'top') {
         if (id === BlockId.GRASS || id === BlockId.SPORE_GRASS) {
-          if (n > 0.72) c = accCol;
-          else if (n < 0.22) c = shade(topCol, 0.88);
+          const cn = pxHash(x >> 1, y >> 1, id * 17 + 5);
+          if (cn > 0.74) c = shade(topCol, 1.07);
+          else if (cn < 0.24) c = shade(topCol, 0.92);
+          else if (id === BlockId.SPORE_GRASS && n > 0.92) c = accCol;
         } else if (id === BlockId.DIRT || id === BlockId.SAND) {
-          if (n > 0.78) c = accCol;
-          else if (n < 0.20) c = shade(topCol, 0.86);
+          const cn = pxHash(x >> 1, y >> 1, id * 23 + 7);
+          if (cn > 0.76) c = accCol;
+          else if (cn < 0.22) c = shade(topCol, 0.90);
         } else if (id === BlockId.STONE || id === BlockId.BEDROCK) {
-          if (n > 0.76) c = shade(topCol, 1.12);
-          else if (n < 0.24) c = shade(topCol, 0.82);
+          const cn = pxHash(x >> 1, y >> 1, id * 29 + 11);
+          if (cn > 0.74) c = shade(topCol, 1.10);
+          else if (cn < 0.26) c = shade(topCol, 0.86);
         } else if (id === BlockId.COBBLE) {
           const mortar = (y % 4 === 0) || ((x + (Math.floor(y / 4) % 2) * 4) % 8 === 0);
-          c = mortar ? shade(sideCol, 0.76) : (n > 0.65 ? accCol : topCol);
+          c = mortar ? shade(sideCol, 0.78) : (n > 0.65 ? accCol : topCol);
         } else if (id === BlockId.PLANKS) {
-          c = (y % 4 === 0) ? shade(sideCol, 0.76) : (n > 0.75 ? accCol : topCol);
+          c = (y % 4 === 0) ? shade(sideCol, 0.78) : (n > 0.75 ? accCol : topCol);
         } else if (id === BlockId.WOOD) {
           const r = Math.hypot(x - 7.5, y - 7.5);
           if (r > 6.5) c = sideCol;
-          else if (Math.floor(r) % 2 === 0) c = shade(topCol, 0.86);
+          else if (Math.floor(r) % 2 === 0) c = shade(topCol, 0.88);
         } else if (id === BlockId.LEAVES) {
-          if (n > 0.72) c = accCol;
-          else if (n < 0.26) c = sideCol;
+          const cn = pxHash(x >> 1, y >> 1, 91);
+          if (cn > 0.70) c = accCol;
+          else if (cn < 0.28) c = sideCol;
         } else if (id === BlockId.COAL_ORE || id === BlockId.GOLD_ORE || id === BlockId.CRYSTAL_ORE) {
-          if (n > 0.81) c = accCol;
-          else if (n < 0.22) c = shade(topCol, 0.84);
+          // Chunky 2x2 ore clusters (zero single-pixel shimmer!)
+          const cn = pxHash(x >> 1, y >> 1, id * 41 + 3);
+          if (cn > 0.78) c = accCol;
+          else if (cn < 0.24) c = shade(topCol, 0.86);
         } else if (id === BlockId.CYBER_WALL) {
           const innerSeam = ((x === 3 || x === 12) && y >= 3 && y <= 12) || ((y === 3 || y === 12) && x >= 3 && x <= 12);
           if (innerSeam) c = shade(sideCol, 0.82);
@@ -309,19 +316,21 @@ function paintBlockFace(
         // Side face
         if (id === BlockId.GRASS || id === BlockId.SPORE_GRASS) {
           const fringe = 3 + ((x * 5 + 3) % 3);
+          const cn = pxHash(x >> 1, y >> 1, id * 19 + 9);
           if (y < fringe) c = shade(topCol, 0.96);
-          else if (n > 0.76) c = shade(sideCol, 1.12);
-          else if (n < 0.24) c = shade(sideCol, 0.85);
+          else if (cn > 0.76) c = shade(sideCol, 1.10);
+          else if (cn < 0.24) c = shade(sideCol, 0.88);
         } else if (id === BlockId.WOOD) {
           c = (x % 3 === 0) ? accCol : sideCol;
         } else if (id === BlockId.PLANKS) {
-          c = (y % 4 === 0) ? shade(sideCol, 0.72) : sideCol;
+          c = (y % 4 === 0) ? shade(sideCol, 0.74) : sideCol;
         } else if (id === BlockId.COBBLE) {
           const mortar = (y % 4 === 0) || ((x + (Math.floor(y / 4) % 2) * 4) % 8 === 0);
-          c = mortar ? shade(sideCol, 0.70) : (n > 0.7 ? accCol : sideCol);
+          c = mortar ? shade(sideCol, 0.74) : (n > 0.7 ? accCol : sideCol);
         } else if (id === BlockId.COAL_ORE || id === BlockId.GOLD_ORE || id === BlockId.CRYSTAL_ORE) {
-          if (n > 0.80) c = accCol;
-          else if (n < 0.24) c = shade(sideCol, 0.84);
+          const cn = pxHash(x >> 1, y >> 1, id * 43 + 7);
+          if (cn > 0.78) c = accCol;
+          else if (cn < 0.24) c = shade(sideCol, 0.86);
         } else if (id === BlockId.CYBER_WALL) {
           // Signature Cyber-Spore 207 glowing LED strip across bunker wall!
           if (y === 9 || y === 10) c = (x >= 1 && x <= 14) ? accCol : sideCol;
@@ -336,15 +345,22 @@ function paintBlockFace(
         } else if (id === BlockId.WATER) {
           c = hexToABGR('#12618f', 190);
         } else {
-          if (n > 0.75) c = shade(sideCol, 1.12);
-          else if (n < 0.25) c = shade(sideCol, 0.85);
+          const cn = pxHash(x >> 1, y >> 1, id * 31 + 13);
+          if (cn > 0.75) c = shade(sideCol, 1.10);
+          else if (cn < 0.25) c = shade(sideCol, 0.88);
         }
       }
 
-      // Subtle crisp pixel bevel on solid opaque blocks
-      if (id !== BlockId.GLASS && id !== BlockId.WATER) {
-        if (x === 0 || y === 0) c = shade(c, 1.12);
-        else if (x === 15 || y === 15) c = shade(c, 0.82);
+      // Crisp architectural bevel ONLY on crafted/built blocks (avoids grid moiré on natural grass/dirt fields!)
+      const isCrafted =
+        id === BlockId.PLANKS ||
+        id === BlockId.COBBLE ||
+        id === BlockId.CYBER_WALL ||
+        id === BlockId.TNT ||
+        id === BlockId.WOOD;
+      if (isCrafted) {
+        if (x === 0 || y === 0) c = shade(c, 1.09);
+        else if (x === 15 || y === 15) c = shade(c, 0.86);
       }
 
       atlasBuf[(ty + y) * BLOCK_ATLAS_SIZE + (tx + x)] = c;

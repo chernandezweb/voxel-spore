@@ -100,14 +100,28 @@ function createProgram(gl: WebGLRenderingContext, vs: string, fs: string): WebGL
   return p;
 }
 
-function uploadPixelTexture(gl: WebGLRenderingContext, canvas: HTMLCanvasElement): WebGLTexture {
+function uploadPixelTexture(
+  gl: WebGLRenderingContext | WebGL2RenderingContext,
+  canvas: HTMLCanvasElement,
+  useMipmaps: boolean
+): WebGLTexture {
   const tex = gl.createTexture()!;
   gl.bindTexture(gl.TEXTURE_2D, tex);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+
+  const isWebGL2 = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
+  if (useMipmaps && isWebGL2) {
+    // Cap mipmap level at 3 (16px -> 8px -> 4px -> 2px per tile) so distant blocks NEVER shimmer
+    // AND adjacent 16x16 atlas tiles NEVER bleed into each other!
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAX_LEVEL, 3);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_LINEAR);
+    gl.generateMipmap(gl.TEXTURE_2D);
+  } else {
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  }
   return tex;
 }
 
@@ -195,12 +209,15 @@ export class VoxelRenderer3D {
   private lineUColor: WebGLUniformLocation;
 
   constructor(canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext('webgl', {
+    const opts: WebGLContextAttributes = {
       alpha: false,
-      antialias: false,
+      antialias: true,
       depth: true,
       powerPreference: 'high-performance',
-    });
+    };
+    const gl =
+      (canvas.getContext('webgl2', opts) as WebGLRenderingContext | null) ||
+      (canvas.getContext('webgl', opts) as WebGLRenderingContext | null);
     if (!gl) throw new Error('WebGL not supported');
     this.gl = gl;
     this.atlas = getVoxelAtlas3D();
@@ -224,8 +241,8 @@ export class VoxelRenderer3D {
     this.lineUVP = gl.getUniformLocation(this.lineProg, 'uVP')!;
     this.lineUColor = gl.getUniformLocation(this.lineProg, 'uColor')!;
 
-    this.blockTex = uploadPixelTexture(gl, this.atlas.blockAtlasCanvas);
-    this.spriteTex = uploadPixelTexture(gl, this.atlas.spriteAtlasCanvas);
+    this.blockTex = uploadPixelTexture(gl, this.atlas.blockAtlasCanvas, true);
+    this.spriteTex = uploadPixelTexture(gl, this.atlas.spriteAtlasCanvas, false);
     this.dynBuf = gl.createBuffer()!;
     this.lineBuf = gl.createBuffer()!;
 
@@ -432,9 +449,9 @@ export class VoxelRenderer3D {
 
   render(e: VoxelEngine): void {
     const gl = this.gl;
-    const pw = e.pixelW;
-    const ph = e.pixelH;
-    gl.viewport(0, 0, pw, ph);
+    const cw = e.canvas.width;
+    const ch = e.canvas.height;
+    gl.viewport(0, 0, cw, ch);
 
     const night = e.getNightFactor();
     // Crisp sunlit sky -> deep Cyber-Spore 207 night sky!
@@ -450,15 +467,15 @@ export class VoxelRenderer3D {
     const eyeY = p.y + 1.52 + bob + e.shakeOffsetY * 0.03;
     const eyeZ = p.z;
 
-    const aspect = pw / Math.max(1, ph);
-    const proj = makePerspective((72 * Math.PI) / 180, aspect, 0.1, 78);
+    const aspect = cw / Math.max(1, ch);
+    const proj = makePerspective((72 * Math.PI) / 180, aspect, 0.15, 78);
     const view = makeViewMatrix(eyeX, eyeY, eyeZ, p.yaw, p.pitch);
     const vp = mulMat4(proj, view);
 
-    // Ensure chunks around player are loaded & meshed (budget max 2 chunk rebuilds/frame for zero stutter!)
+    // Ensure chunks around player are loaded & meshed (budget max 3 chunk rebuilds/frame for zero stutter!)
     const pcx = Math.floor(p.x / CHUNK_SIZE);
     const pcz = Math.floor(p.z / CHUNK_SIZE);
-    const renderDist = pw < 360 ? 2 : 3;
+    const renderDist = cw < 640 ? 2 : 3;
     let builtThisFrame = 0;
 
     const visibleMeshes: ChunkMesh[] = [];

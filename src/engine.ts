@@ -119,12 +119,16 @@ export class VoxelEngine {
   handleResize(): void {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    // Crisp retro low-res WebGL framebuffer (ultra fast on mobile GPUs!)
-    const targetScale = w < 640 ? 2.4 : w < 1024 ? 2.6 : 2.8;
-    this.pixelW = Math.max(240, Math.min(580, Math.round(w / targetScale)));
-    this.pixelH = Math.max(180, Math.min(360, Math.round(h / targetScale)));
-    this.canvas.width = this.pixelW;
-    this.canvas.height = this.pixelH;
+    // Crisp 3D resolution (capped for mobile performance, eliminates sub-pixel edge flicker while keeping NEAREST pixel-art textures!)
+    const maxW = w < 720 ? 720 : 1280;
+    const scale = Math.min(1, maxW / Math.max(1, w));
+    this.canvas.width = Math.max(320, Math.round(w * scale));
+    this.canvas.height = Math.max(200, Math.round(h * scale));
+
+    // Keep 2D crosshair & minimap overlay at crisp retro pixel scale
+    const overlayScale = w < 640 ? 2.4 : 2.8;
+    this.pixelW = Math.max(240, Math.min(580, Math.round(w / overlayScale)));
+    this.pixelH = Math.max(180, Math.min(360, Math.round(h / overlayScale)));
     this.overlayCanvas.width = this.pixelW;
     this.overlayCanvas.height = this.pixelH;
     this.overlayCtx.imageSmoothingEnabled = false;
