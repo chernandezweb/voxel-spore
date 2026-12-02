@@ -88,11 +88,17 @@
             <button id="btn-close-map" class="px-btn crimson">✕</button>
           </div>
           <div class="map-canvas-wrap">
-            <canvas id="big-map-canvas" width="201" height="201"></canvas>
+            <canvas id="big-map-canvas" width="402" height="402"></canvas>
           </div>
+          <div id="map-landmark-bar" class="city-presets"></div>
           <div class="map-footer">
             <span id="map-hover-coords">Click or tap anywhere on the map to teleport</span>
-            <span class="map-legend">■ You · ■ Buildings · ■ Parks · ■ Water</span>
+            <span class="map-legend">
+              <b style="color:#ffe066">■</b> You ·
+              <b style="color:#38e8ff">■</b> Towers ·
+              <b style="color:#3ec46d">■</b> Parks ·
+              <b style="color:#1b8cc4">■</b> Water
+            </span>
           </div>
         </div>
       </div>

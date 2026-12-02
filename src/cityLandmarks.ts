@@ -6,11 +6,19 @@ import { BlockId } from './types';
 import { CHUNK_SIZE, WORLD_H } from './world';
 import { CITY_GROUND_Y } from './cityLoader';
 
+export interface LandmarkPin {
+  name: string;
+  x: number;
+  z: number;
+}
+
 export interface CityLandmarkData {
   /** Per-chunk flat list: [lx, y, lz, blockId, ...] */
   byChunk: Map<string, number[]>;
   /** Rectangular exclusion zones [x0, z0, x1, z1] where raw OSM buildings are cleared for sculpted landmarks */
   clearZones: [number, number, number, number][];
+  /** Named map pins for Big Map labels & 1-click fast travel! */
+  pins: LandmarkPin[];
   /** Optional custom spawn position & facing yaw for best first-frame vista! */
   spawn?: { x: number; y: number; z: number; yaw: number; pitch: number };
 }
@@ -18,7 +26,12 @@ export interface CityLandmarkData {
 class VoxelSculptor {
   byChunk = new Map<string, number[]>();
   clearZones: [number, number, number, number][] = [];
+  pins: LandmarkPin[] = [];
   spawn?: { x: number; y: number; z: number; yaw: number; pitch: number };
+
+  pin(name: string, x: number, z: number): void {
+    this.pins.push({ name, x, z });
+  }
 
   set(wx: number, wy: number, wz: number, block: BlockId): void {
     const x = Math.round(wx);
@@ -283,6 +296,12 @@ function buildOldMontreal(s: VoxelSculptor): void {
 
   // Spawn right on the Old Port waterfront looking out at the Clock Tower, Boats, Ferris Wheel & Jacques Cartier Bridge!
   s.spawn = { x: 4.5, y: G + 1, z: 18.5, yaw: Math.PI * 0.92, pitch: -0.04 };
+  s.pin('NOTRE-DAME', -14, -16);
+  s.pin('OLD PORT', 4, 18);
+  s.pin('FERRIS WHEEL', -8, 33);
+  s.pin('CLOCK TOWER', 25, 52);
+  s.pin('CRUISE BOAT', 10, 52);
+  s.pin('JACQUES CARTIER BRIDGE', 0, 70);
 }
 
 // ============================================================================
@@ -346,6 +365,10 @@ function buildDowntownMontreal(s: VoxelSculptor): void {
   }
 
   s.spawn = { x: -12.5, y: G + 1, z: 22.5, yaw: 0.35, pitch: 0.08 };
+  s.pin('MOUNT ROYAL CROSS', 0, -62);
+  s.pin('PLACE VILLE MARIE', 8, -4);
+  s.pin('DORCHESTER SQ', -12, 8);
+  s.pin('BIOSPHERE', 32, 24);
 }
 
 // ============================================================================
@@ -428,6 +451,8 @@ function buildParis(s: VoxelSculptor): void {
 
   // Spawn on Champ de Mars looking straight up at the Eiffel Tower!
   s.spawn = { x: 0.5, y: G + 1, z: 33.5, yaw: 0, pitch: 0.25 };
+  s.pin('EIFFEL TOWER', 0, 0);
+  s.pin('CHAMP DE MARS', 0, 26);
 }
 
 // ============================================================================
@@ -469,6 +494,8 @@ function buildTokyo(s: VoxelSculptor): void {
   s.fill(tx - 2, G + 33, tz - 2, tx + 2, G + 34, tz + 2, BlockId.GOLD_ORE);
 
   s.spawn = { x: 8.5, y: G + 1, z: 10.5, yaw: -0.78, pitch: 0.12 };
+  s.pin('SHIBUYA CROSSING', 0, 0);
+  s.pin('SHIBUYA 109', -22, -22);
 }
 
 // ============================================================================
@@ -492,6 +519,8 @@ function buildNewYork(s: VoxelSculptor): void {
   s.set(6, G + 2, 15, BlockId.GLASS);
 
   s.spawn = { x: 0.5, y: G + 1, z: 22.5, yaw: 0, pitch: 0.22 };
+  s.pin('EMPIRE SPIRE', 0, -11);
+  s.pin('CENTRAL PARK', 0, -68);
 }
 
 export function buildCityLandmarks(cityId: string): CityLandmarkData {
@@ -501,5 +530,5 @@ export function buildCityLandmarks(cityId: string): CityLandmarkData {
   else if (cityId === 'paris') buildParis(s);
   else if (cityId === 'tokyo') buildTokyo(s);
   else if (cityId === 'new-york') buildNewYork(s);
-  return { byChunk: s.byChunk, clearZones: s.clearZones, spawn: s.spawn };
+  return { byChunk: s.byChunk, clearZones: s.clearZones, pins: s.pins, spawn: s.spawn };
 }

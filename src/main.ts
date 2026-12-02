@@ -256,6 +256,7 @@ document.getElementById('btn-close-city')!.addEventListener('click', () => {
 
 function renderBigMap() {
   const city = engine.world.city;
+  const landmarks = engine.world.landmarks;
   if (city) {
     mapCenterX = 0;
     mapCenterZ = 0;
@@ -268,27 +269,76 @@ function renderBigMap() {
     mapTitle.textContent = 'WORLD MAP — CLICK TO TELEPORT';
   }
 
-  const size = mapRadius * 2 + 1;
-  bigMapCanvas.width = size;
-  bigMapCanvas.height = size;
+  // Render at 2x resolution so map landmark labels are razor-sharp and readable!
+  const gridSize = mapRadius * 2 + 1;
+  const scale = 2;
+  const cw = gridSize * scale;
+  const ch = gridSize * scale;
+  bigMapCanvas.width = cw;
+  bigMapCanvas.height = ch;
   bigMapCtx.imageSmoothingEnabled = false;
   bigMapCtx.fillStyle = '#090d17';
-  bigMapCtx.fillRect(0, 0, size, size);
+  bigMapCtx.fillRect(0, 0, cw, ch);
 
   if (city) {
-    // Fast direct draw of the entire pre-baked city map!
-    for (let gz = 0; gz < size; gz++) {
-      for (let gx = 0; gx < size; gx++) {
-        const idx = gz * size + gx;
-        const bh = city.bldgHeight[idx];
+    // 1. Base city map (streets, parks, water, surrounding OSM buildings outside clearZones)
+    for (let gz = 0; gz < gridSize; gz++) {
+      const wz = gz - mapRadius;
+      for (let gx = 0; gx < gridSize; gx++) {
+        const wx = gx - mapRadius;
+        const idx = gz * gridSize + gx;
+        let cleared = false;
+        if (landmarks) {
+          for (const [x0, z0, x1, z1] of landmarks.clearZones) {
+            if (wx >= x0 && wx <= x1 && wz >= z0 && wz <= z1) {
+              cleared = true;
+              break;
+            }
+          }
+        }
+        const bh = cleared ? 0 : city.bldgHeight[idx];
         if (bh > 0) {
-          // Height-shaded buildings (skyscrapers pop in crisp cyber-blue!)
-          bigMapCtx.fillStyle = bh >= 20 ? '#38e8ff' : bh >= 12 ? '#5a7db8' : '#7b8fa8';
+          bigMapCtx.fillStyle = bh >= 20 ? '#38e8ff' : bh >= 12 ? '#5a7db8' : '#8596ad';
         } else {
           const g = city.ground[idx] as keyof typeof BLOCK_DEFS;
           bigMapCtx.fillStyle = BLOCK_DEFS[g]?.minimapColor || '#647085';
         }
-        bigMapCtx.fillRect(gx, gz, 1, 1);
+        bigMapCtx.fillRect(gx * scale, gz * scale, scale, scale);
+      }
+    }
+
+    // 2. Overlay sculpted 3D landmarks (St. Lawrence River, Piers, Boats, Jacques Cartier Bridge, Mount Royal, Eiffel Tower!)
+    if (landmarks) {
+      const topYGrid = new Int16Array(gridSize * gridSize);
+      const topBGrid = new Uint8Array(gridSize * gridSize);
+      for (const [key, arr] of landmarks.byChunk) {
+        const [cxStr, czStr] = key.split(',');
+        const baseX = parseInt(cxStr, 10) * 16;
+        const baseZ = parseInt(czStr, 10) * 16;
+        for (let i = 0; i < arr.length; i += 4) {
+          const wx = baseX + arr[i];
+          const wy = arr[i + 1];
+          const wz = baseZ + arr[i + 2];
+          const b = arr[i + 3];
+          const gx = wx + mapRadius;
+          const gz = wz + mapRadius;
+          if (gx < 0 || gx >= gridSize || gz < 0 || gz >= gridSize) continue;
+          const idx = gz * gridSize + gx;
+          if (b !== 0 && wy >= topYGrid[idx]) {
+            topYGrid[idx] = wy;
+            topBGrid[idx] = b;
+          }
+        }
+      }
+      for (let gz = 0; gz < gridSize; gz++) {
+        for (let gx = 0; gx < gridSize; gx++) {
+          const idx = gz * gridSize + gx;
+          const b = topBGrid[idx];
+          if (b !== 0) {
+            bigMapCtx.fillStyle = BLOCK_DEFS[b as keyof typeof BLOCK_DEFS]?.minimapColor || '#ffffff';
+            bigMapCtx.fillRect(gx * scale, gz * scale, scale, scale);
+          }
+        }
       }
     }
   } else {
@@ -300,38 +350,73 @@ function renderBigMap() {
         const topY = engine.world.getTopY(wx, wz);
         const b = engine.world.getBlock(wx, topY, wz);
         bigMapCtx.fillStyle = BLOCK_DEFS[b].minimapColor;
-        bigMapCtx.fillRect(dx + mapRadius, dz + mapRadius, 1, 1);
+        bigMapCtx.fillRect((dx + mapRadius) * scale, (dz + mapRadius) * scale, scale, scale);
       }
     }
   }
 
   // Draw nearby mobs
   for (const m of engine.mobs) {
-    const mx = Math.round(m.x - mapCenterX) + mapRadius;
-    const mz = Math.round(m.z - mapCenterZ) + mapRadius;
-    if (mx >= 0 && mx < size && mz >= 0 && mz < size) {
+    const mx = (Math.round(m.x - mapCenterX) + mapRadius) * scale;
+    const mz = (Math.round(m.z - mapCenterZ) + mapRadius) * scale;
+    if (mx >= 0 && mx < cw && mz >= 0 && mz < ch) {
       bigMapCtx.fillStyle = m.hostile ? '#ff4466' : '#22e58a';
-      bigMapCtx.fillRect(mx - 1, mz - 1, 2, 2);
+      bigMapCtx.fillRect(mx - 2, mz - 2, 4, 4);
+    }
+  }
+
+  // Draw labeled Landmark Pins directly on the map + build 1-click fast-travel bar!
+  const landmarkBar = document.getElementById('map-landmark-bar')!;
+  landmarkBar.innerHTML = '';
+  if (landmarks && landmarks.pins.length > 0) {
+    bigMapCtx.font = 'bold 10px monospace';
+    bigMapCtx.textAlign = 'center';
+    for (const pin of landmarks.pins) {
+      const sx = (pin.x - mapCenterX + mapRadius) * scale;
+      const sz = (pin.z - mapCenterZ + mapRadius) * scale;
+      // Pin dot
+      bigMapCtx.fillStyle = '#090d17';
+      bigMapCtx.fillRect(sx - 4, sz - 4, 8, 8);
+      bigMapCtx.fillStyle = '#ff4466';
+      bigMapCtx.fillRect(sx - 2, sz - 2, 4, 4);
+      // Label pill
+      const tw = bigMapCtx.measureText(pin.name).width + 8;
+      const lx = Math.max(tw * 0.5 + 2, Math.min(cw - tw * 0.5 - 2, sx));
+      const ly = Math.max(16, sz - 8);
+      bigMapCtx.fillStyle = 'rgba(9, 13, 23, 0.88)';
+      bigMapCtx.fillRect(Math.round(lx - tw * 0.5), ly - 10, Math.round(tw), 13);
+      bigMapCtx.fillStyle = '#eef4ff';
+      bigMapCtx.fillText(pin.name, Math.round(lx), ly);
+
+      // 1-click fast-travel chip below the map
+      const btn = document.createElement('button');
+      btn.className = 'city-chip';
+      btn.textContent = pin.name;
+      btn.addEventListener('click', () => {
+        engine.teleportTo(pin.x, pin.z);
+        toggleBigMap(false);
+      });
+      landmarkBar.appendChild(btn);
     }
   }
 
   // Draw player position + look direction arrow
-  const px = Math.round(engine.player.x - mapCenterX) + mapRadius;
-  const pz = Math.round(engine.player.z - mapCenterZ) + mapRadius;
-  if (px >= 0 && px < size && pz >= 0 && pz < size) {
-    const lx = Math.round(Math.sin(engine.player.yaw) * 6);
-    const lz = Math.round(-Math.cos(engine.player.yaw) * 6);
+  const px = (Math.round(engine.player.x - mapCenterX) + mapRadius) * scale;
+  const pz = (Math.round(engine.player.z - mapCenterZ) + mapRadius) * scale;
+  if (px >= 0 && px < cw && pz >= 0 && pz < ch) {
+    const lx = Math.round(Math.sin(engine.player.yaw) * 12);
+    const lz = Math.round(-Math.cos(engine.player.yaw) * 12);
     bigMapCtx.strokeStyle = '#38e8ff';
-    bigMapCtx.lineWidth = 2;
+    bigMapCtx.lineWidth = 3;
     bigMapCtx.beginPath();
     bigMapCtx.moveTo(px, pz);
     bigMapCtx.lineTo(px + lx, pz + lz);
     bigMapCtx.stroke();
 
     bigMapCtx.fillStyle = '#090d17';
-    bigMapCtx.fillRect(px - 3, pz - 3, 7, 7);
+    bigMapCtx.fillRect(px - 5, pz - 5, 11, 11);
     bigMapCtx.fillStyle = '#ffe066';
-    bigMapCtx.fillRect(px - 2, pz - 2, 5, 5);
+    bigMapCtx.fillRect(px - 3, pz - 3, 7, 7);
   }
 }
 
