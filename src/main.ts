@@ -20,7 +20,6 @@ const hotbarSlots = document.getElementById('hotbar-slots')!;
 const toastBanner = document.getElementById('toast-banner')!;
 
 const elMode = document.getElementById('hud-mode')!;
-const elFps = document.getElementById('hud-fps')!;
 const elHpFill = document.getElementById('hud-hp-fill')!;
 const elHpText = document.getElementById('hud-hp-text')!;
 const elCoords = document.getElementById('hud-coords')!;
@@ -132,7 +131,6 @@ function updateHud() {
   const p = engine.player;
   elMode.textContent = p.creative ? 'CREATIVE' : 'SURVIVAL';
   elMode.classList.toggle('creative', p.creative);
-  elFps.textContent = `${engine.fps} FPS`;
 
   const hpPct = Math.max(0, Math.min(100, (p.hp / p.maxHp) * 100));
   elHpFill.style.width = `${hpPct}%`;
