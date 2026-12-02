@@ -464,7 +464,7 @@ export class VoxelEngine {
 
       const speed = this.player.creative ? 18 : 1 / Math.max(0.08, def.hardness);
       this.mining.progress += dt * speed;
-      if (this.player.swingPhase <= 0.1) this.player.swingPhase = 1;
+      if (this.player.swingPhase <= 0.05) this.player.swingPhase = 1;
       soundEngine.playMineTick(def.sound);
 
       if (Math.random() < 0.35) {
@@ -477,6 +477,10 @@ export class VoxelEngine {
         this.mining.progress = 0;
       }
     } else {
+      // Still swing the hand/pickaxe when clicking in air!
+      if (wantMine && this.player.swingPhase <= 0.05) {
+        this.player.swingPhase = 1;
+      }
       this.mining.active = false;
       this.mining.progress = 0;
     }

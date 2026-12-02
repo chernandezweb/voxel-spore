@@ -751,5 +751,157 @@ export class VoxelRenderer3D {
     ctx.fillRect(mx + rad - 1, my + rad - 1, 3, 3);
     ctx.fillStyle = '#ffe066';
     ctx.fillRect(mx + rad, my + rad, 1, 1);
+
+    // 3. First-Person Minecraft-style Viewmodel (Hand / Cyber-Pickaxe / Held Block!)
+    this.renderFirstPersonHand(ctx, e, pw, ph);
+  }
+
+  private renderFirstPersonHand(
+    ctx: CanvasRenderingContext2D,
+    e: VoxelEngine,
+    pw: number,
+    ph: number
+  ): void {
+    const p = e.player;
+    const slot = p.hotbar[p.selectedSlot];
+    const isMining = e.mining.active;
+
+    // Classic Minecraft figure-8 walk bob + punchy swing arc!
+    const walkAmp = p.onGround ? 1 : 0.25;
+    const bobX = Math.cos(p.walkPhase * 0.5) * 4 * walkAmp;
+    const bobY = Math.abs(Math.sin(p.walkPhase * 0.5)) * 4 * walkAmp;
+
+    // Smooth Minecraft swing curve: snaps forward & inward, then eases back
+    const s = p.swingPhase; // 1 -> 0
+    const swing = Math.sin(s * Math.PI);
+    const swingX = -swing * 26;
+    const swingY = -Math.sin(s * Math.PI * 0.85) * 16 + swing * 8;
+    const swingRot = -swing * 0.62;
+
+    // Anchor in bottom-right (slightly tucked in on narrow mobile screens so it clears touch buttons)
+    const anchorX = Math.round(pw * (pw < 360 ? 0.78 : 0.80) + bobX + swingX);
+    const anchorY = Math.round(ph * 0.96 + bobY + swingY);
+
+    ctx.save();
+    ctx.translate(anchorX, anchorY);
+    ctx.rotate(swingRot);
+    ctx.imageSmoothingEnabled = false;
+
+    if (isMining || !slot) {
+      // Draw Cyber-Spore Armored Forearm + Glowing Cyber-Pickaxe!
+      // 1. Blocky 3D Forearm (angled Minecraft arm with 1px dark outline)
+      ctx.save();
+      ctx.rotate(-0.35);
+      // Dark outline
+      ctx.fillStyle = '#090d17';
+      ctx.fillRect(-13, -34, 26, 48);
+      // Armored sleeve (Cyber-Spore cyan/navy suit)
+      ctx.fillStyle = '#243352';
+      ctx.fillRect(-11, -32, 22, 44);
+      // Highlight bevel on top-left edge
+      ctx.fillStyle = '#3b5280';
+      ctx.fillRect(-11, -32, 6, 44);
+      // Glowing cyan cyber cuff stripe
+      ctx.fillStyle = '#38e8ff';
+      ctx.fillRect(-11, -24, 22, 4);
+      ctx.fillStyle = '#d4fcff';
+      ctx.fillRect(-11, -24, 6, 4);
+      // Glove/knuckles at top of arm
+      ctx.fillStyle = '#182238';
+      ctx.fillRect(-11, -32, 22, 7);
+      ctx.restore();
+
+      // 2. Pixel-Art Cyber-Pickaxe held in hand (visible when mining or empty-handed!)
+      ctx.save();
+      ctx.translate(-10, -28);
+      ctx.rotate(-0.48 - swing * 0.35);
+      // Wooden/titanium handle shaft
+      ctx.fillStyle = '#090d17';
+      ctx.fillRect(-3, -30, 7, 36);
+      ctx.fillStyle = '#7a502c';
+      ctx.fillRect(-2, -29, 5, 34);
+      ctx.fillStyle = '#a8744e';
+      ctx.fillRect(-2, -29, 2, 34);
+      // Pickaxe collar
+      ctx.fillStyle = '#243352';
+      ctx.fillRect(-5, -31, 11, 5);
+      // Glowing Cyber-Crystal Pickaxe Head (curved pixel blade!)
+      ctx.fillStyle = '#090d17';
+      ctx.fillRect(-20, -35, 41, 8);
+      ctx.fillRect(-24, -31, 8, 7);
+      ctx.fillRect(17, -31, 8, 7);
+      ctx.fillStyle = '#0ea5e9';
+      ctx.fillRect(-19, -34, 39, 6);
+      ctx.fillRect(-23, -30, 6, 5);
+      ctx.fillRect(18, -30, 6, 5);
+      // Bright cyan energy edge
+      ctx.fillStyle = '#38e8ff';
+      ctx.fillRect(-18, -34, 37, 3);
+      ctx.fillRect(-22, -30, 4, 3);
+      ctx.fillRect(19, -30, 4, 3);
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(-4, -33, 9, 2);
+      ctx.restore();
+    } else if (slot.block === BlockId.TORCH) {
+      // Held 3D Sprite-Stacked Cyber Torch!
+      const uv = this.atlas.torchCell.uv;
+      const sw = this.atlas.spriteAtlasCanvas.width;
+      const sh = this.atlas.spriteAtlasCanvas.height;
+      const sx = Math.floor(uv.u0 * sw);
+      const sy = Math.floor(uv.v0 * sh);
+      ctx.drawImage(this.atlas.spriteAtlasCanvas, sx, sy, 32, 32, -28, -56, 52, 52);
+    } else {
+      // Held 3D Isometric-Style Pixel Block (uses exact baked top & side textures from atlas!)
+      const topUV = this.atlas.blockTopUV[slot.block];
+      const sideUV = this.atlas.blockSideUV[slot.block];
+      const aw = this.atlas.blockAtlasCanvas.width;
+      const ah = this.atlas.blockAtlasCanvas.height;
+      const tx = Math.floor(topUV.u0 * aw);
+      const ty = Math.floor(topUV.v0 * ah);
+      const sx = Math.floor(sideUV.u0 * aw);
+      const sy = Math.floor(sideUV.v0 * ah);
+
+      // Cyber sleeve peeking behind held block
+      ctx.save();
+      ctx.rotate(-0.35);
+      ctx.fillStyle = '#090d17';
+      ctx.fillRect(-6, -16, 22, 34);
+      ctx.fillStyle = '#243352';
+      ctx.fillRect(-4, -14, 18, 30);
+      ctx.fillStyle = '#38e8ff';
+      ctx.fillRect(-4, -8, 18, 3);
+      ctx.restore();
+
+      // Draw crisp 3-face skewed pixel cube!
+      const sz = 24;
+      const ox = -24;
+      const oy = -44;
+
+      // 1px dark outline behind cube
+      ctx.fillStyle = '#090d17';
+      ctx.fillRect(ox - 1, oy + 7, sz + 11, sz + 11);
+
+      // Top face (skewed parallelogram)
+      ctx.save();
+      ctx.transform(1, -0.32, 0.42, 0.45, ox + 1, oy + 10);
+      ctx.drawImage(this.atlas.blockAtlasCanvas, tx, ty, 16, 16, 0, 0, sz, sz);
+      ctx.restore();
+
+      // Front-left face
+      ctx.save();
+      ctx.transform(1, 0.14, 0, 1, ox, oy + 10);
+      ctx.drawImage(this.atlas.blockAtlasCanvas, sx, sy, 16, 16, 0, 0, sz, sz);
+      ctx.restore();
+
+      // Right shaded side face
+      ctx.save();
+      ctx.transform(0.42, -0.32, 0, 1, ox + sz, oy + 13);
+      ctx.drawImage(this.atlas.blockAtlasCanvas, sx, sy, 16, 16, 0, 0, sz, sz);
+      ctx.fillStyle = 'rgba(6, 10, 20, 0.32)';
+      ctx.fillRect(0, 0, sz, sz);
+      ctx.restore();
+    }
+
+    ctx.restore();
   }
 }
