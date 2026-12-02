@@ -358,8 +358,9 @@ function renderBigMap() {
   const landmarkBar = document.getElementById('map-landmark-bar')!;
   landmarkBar.innerHTML = '';
   const pins = city?.pins || [];
+  const k = cw > 700 ? 2 : 1;
   if (pins.length > 0) {
-    bigMapCtx.font = 'bold 11px monospace';
+    bigMapCtx.font = `bold ${11 * k}px monospace`;
     bigMapCtx.textAlign = 'center';
     for (const pin of pins) {
       const sx = pin.x - mapCenterX + mapRadius;
@@ -367,18 +368,18 @@ function renderBigMap() {
       if (sx < 0 || sx >= cw || sz < 0 || sz >= ch) continue;
 
       bigMapCtx.fillStyle = '#090d17';
-      bigMapCtx.fillRect(sx - 4, sz - 4, 9, 9);
+      bigMapCtx.fillRect(sx - 4 * k, sz - 4 * k, 9 * k, 9 * k);
       bigMapCtx.fillStyle = '#ff4466';
-      bigMapCtx.fillRect(sx - 2, sz - 2, 5, 5);
+      bigMapCtx.fillRect(sx - 2 * k, sz - 2 * k, 5 * k, 5 * k);
 
-      const tw = bigMapCtx.measureText(pin.name).width + 10;
-      const lx = Math.max(tw * 0.5 + 3, Math.min(cw - tw * 0.5 - 3, sx));
-      const ly = Math.max(16, sz - 8);
+      const tw = bigMapCtx.measureText(pin.name).width + 10 * k;
+      const lx = Math.max(tw * 0.5 + 3 * k, Math.min(cw - tw * 0.5 - 3 * k, sx));
+      const ly = Math.max(16 * k, sz - 8 * k);
       bigMapCtx.fillStyle = 'rgba(9, 13, 23, 0.90)';
-      bigMapCtx.fillRect(Math.round(lx - tw * 0.5), ly - 11, Math.round(tw), 14);
+      bigMapCtx.fillRect(Math.round(lx - tw * 0.5), ly - 11 * k, Math.round(tw), 14 * k);
       bigMapCtx.strokeStyle = '#465d8a';
-      bigMapCtx.lineWidth = 1;
-      bigMapCtx.strokeRect(Math.round(lx - tw * 0.5), ly - 11, Math.round(tw), 14);
+      bigMapCtx.lineWidth = k;
+      bigMapCtx.strokeRect(Math.round(lx - tw * 0.5), ly - 11 * k, Math.round(tw), 14 * k);
       bigMapCtx.fillStyle = '#eef4ff';
       bigMapCtx.fillText(pin.name, Math.round(lx), ly);
 
@@ -397,19 +398,19 @@ function renderBigMap() {
   const px = Math.round(engine.player.x - mapCenterX) + mapRadius;
   const pz = Math.round(engine.player.z - mapCenterZ) + mapRadius;
   if (px >= 0 && px < cw && pz >= 0 && pz < ch) {
-    const lx = Math.round(Math.sin(engine.player.yaw) * 14);
-    const lz = Math.round(-Math.cos(engine.player.yaw) * 14);
+    const lx = Math.round(Math.sin(engine.player.yaw) * 14 * k);
+    const lz = Math.round(-Math.cos(engine.player.yaw) * 14 * k);
     bigMapCtx.strokeStyle = '#38e8ff';
-    bigMapCtx.lineWidth = 3;
+    bigMapCtx.lineWidth = 3 * k;
     bigMapCtx.beginPath();
     bigMapCtx.moveTo(px, pz);
     bigMapCtx.lineTo(px + lx, pz + lz);
     bigMapCtx.stroke();
 
     bigMapCtx.fillStyle = '#090d17';
-    bigMapCtx.fillRect(px - 5, pz - 5, 11, 11);
+    bigMapCtx.fillRect(px - 5 * k, pz - 5 * k, 11 * k, 11 * k);
     bigMapCtx.fillStyle = '#ffe066';
-    bigMapCtx.fillRect(px - 3, pz - 3, 7, 7);
+    bigMapCtx.fillRect(px - 3 * k, pz - 3 * k, 7 * k, 7 * k);
   }
 }
 

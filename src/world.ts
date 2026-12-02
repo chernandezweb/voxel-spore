@@ -315,19 +315,20 @@ export class VoxelWorld {
         const style = city.bldgStyle[idx];
 
         if (maxH > 0 && style === 4) {
-          // REAL GPS BRIDGE OVER WATER (Jacques Cartier Bridge, Concorde, Victoria, Seine Bridges!)
-          const deckY = Math.min(WORLD_H - 12, gy + minH);
+          // REAL GPS HIGHWAY BRIDGE OVER WATER (Jacques-Cartier, Concorde, Victoria, Samuel-De Champlain!)
+          const deckY = Math.min(WORLD_H - 16, gy + minH);
+          // 2-block thick solid roadway slab so sloped shore ramps & diagonal spans NEVER leave floating gaps!
+          blocks[this.blockIndex(lx, Math.max(gy + 1, deckY - 1), lz)] = BlockId.COBBLE;
           blocks[this.blockIndex(lx, deckY, lz)] = BlockId.STONE;
           topY = deckY;
 
-          // Stone bridge piers dropping into the river every 14 blocks!
-          if ((Math.abs(wx) % 14 <= 1) && (Math.abs(wz) % 14 <= 1)) {
+          const isPier = (Math.abs(wx) % 18 <= 1) && (Math.abs(wz) % 18 <= 1);
+          if (isPier) {
             for (let y = gy; y < deckY; y++) {
               blocks[this.blockIndex(lx, y, lz)] = BlockId.COBBLE;
             }
           }
 
-          // Overhead steel truss arches & illuminated Cyber-Spore LED lights on bridge edges!
           const isBridgeEdge =
             (gx > 0 && city.bldgStyle[idx - 1] !== 4) ||
             (gx < size - 1 && city.bldgStyle[idx + 1] !== 4) ||
@@ -335,18 +336,21 @@ export class VoxelWorld {
             (gz < size - 1 && city.bldgStyle[idx + size] !== 4);
 
           if (isBridgeEdge) {
+            // Continuous solid bridge guardrail + illuminated highway lamps
             blocks[this.blockIndex(lx, deckY + 1, lz)] = BlockId.CYBER_WALL;
-            const spanPhase = ((wx + wz) % 24 + 24) % 24;
-            const archLift = Math.round(Math.sin((spanPhase / 24) * Math.PI) * 7);
-            if (archLift >= 2 && deckY + 1 + archLift < WORLD_H) {
-              const ay = deckY + 1 + archLift;
-              blocks[this.blockIndex(lx, ay, lz)] = spanPhase % 4 === 0 ? BlockId.CRYSTAL_ORE : BlockId.CYBER_WALL;
-              if (spanPhase % 4 === 0) {
-                for (let y = deckY + 2; y < ay; y++) {
-                  blocks[this.blockIndex(lx, y, lz)] = BlockId.STONE;
-                }
+            topY = deckY + 1;
+            if ((Math.abs(wx + wz) % 12) === 0 && deckY + 2 < WORLD_H) {
+              blocks[this.blockIndex(lx, deckY + 2, lz)] = BlockId.TORCH;
+              topY = deckY + 2;
+            }
+            // Solid vertical suspension/truss towers directly above main deep-water piers (zero floating blocks!)
+            if (isPier && minH >= 8) {
+              const towerTop = Math.min(WORLD_H - 2, deckY + 11);
+              for (let y = deckY + 2; y < towerTop; y++) {
+                blocks[this.blockIndex(lx, y, lz)] = BlockId.CYBER_WALL;
               }
-              topY = ay;
+              blocks[this.blockIndex(lx, towerTop, lz)] = BlockId.CRYSTAL_ORE;
+              topY = towerTop;
             }
           }
         } else if (maxH > 0) {

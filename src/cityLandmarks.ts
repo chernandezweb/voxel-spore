@@ -137,27 +137,32 @@ export function buildCityLandmarks(city: VoxelCityMap): CityLandmarkData {
 
     const wheel = findPin('GRANDE ROUE');
     if (wheel) {
-      s.clearBoxes.push([wheel.x - 5, wheel.z - 5, wheel.x + 5, wheel.z + 5]);
+      s.clearBoxes.push([wheel.x - 6, wheel.z - 6, wheel.x + 6, wheel.z + 6]);
       const gy = Math.max(CITY_SEA_Y + 1, getGroundY(wheel.x, wheel.z));
+      s.fill(wheel.x - 5, gy, wheel.z - 3, wheel.x + 5, gy, wheel.z + 3, BlockId.COBBLE);
       const cy = gy + 14;
       const r = 10;
-      for (let i = 0; i <= 13; i++) {
-        const sp = Math.round((1 - i / 13) * 4);
-        s.set(wheel.x - sp, gy + 1 + i, wheel.z - 1, BlockId.STONE);
-        s.set(wheel.x + sp, gy + 1 + i, wheel.z - 1, BlockId.STONE);
-        s.set(wheel.x - sp, gy + 1 + i, wheel.z + 1, BlockId.STONE);
-        s.set(wheel.x + sp, gy + 1 + i, wheel.z + 1, BlockId.STONE);
+      // Continuous connected A-frame support legs
+      for (let i = 0; i <= 14; i++) {
+        const sp = Math.round((1 - i / 14) * 4);
+        s.fill(wheel.x - sp, gy + i, wheel.z - 1, wheel.x - sp, gy + i + 1, wheel.z - 1, BlockId.SAND);
+        s.fill(wheel.x + sp, gy + i, wheel.z - 1, wheel.x + sp, gy + i + 1, wheel.z - 1, BlockId.SAND);
+        s.fill(wheel.x - sp, gy + i, wheel.z + 1, wheel.x - sp, gy + i + 1, wheel.z + 1, BlockId.SAND);
+        s.fill(wheel.x + sp, gy + i, wheel.z + 1, wheel.x + sp, gy + i + 1, wheel.z + 1, BlockId.SAND);
       }
-      // Solid connected pixel ring + spokes + glowing gondolas
-      for (let a = 0; a < 64; a++) {
-        const rad = (a / 64) * Math.PI * 2;
+      s.fill(wheel.x, cy, wheel.z - 1, wheel.x, cy, wheel.z + 1, BlockId.GOLD_ORE);
+      // Dense 120-step connected white/sandstone rim + 8 spokes + glowing gondolas
+      for (let a = 0; a < 120; a++) {
+        const rad = (a / 120) * Math.PI * 2;
         const wx = Math.round(wheel.x + Math.cos(rad) * r);
         const wy = Math.round(cy + Math.sin(rad) * r);
-        s.set(wx, wy, wheel.z, BlockId.CYBER_WALL);
-        if (a % 8 === 0) {
+        s.set(wx, wy, wheel.z, BlockId.SAND);
+        if (a % 15 === 0) {
           s.set(wx, wy, wheel.z + 1, BlockId.CRYSTAL_ORE);
-          for (let sr = 1; sr < r; sr++) {
-            s.set(Math.round(wheel.x + Math.cos(rad) * sr), Math.round(cy + Math.sin(rad) * sr), wheel.z, BlockId.STONE);
+          for (let sr = 1; sr < r * 2; sr++) {
+            const sx = Math.round(wheel.x + Math.cos(rad) * (sr * 0.5));
+            const sy = Math.round(cy + Math.sin(rad) * (sr * 0.5));
+            s.set(sx, sy, wheel.z, BlockId.STONE);
           }
         }
       }
