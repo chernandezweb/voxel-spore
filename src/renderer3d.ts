@@ -938,18 +938,14 @@ export class VoxelRenderer3D {
       ctx.fillRect(-4, -8, 18, 3);
       ctx.restore();
 
-      // Draw crisp 3-face skewed pixel cube!
+      // Draw crisp 3-face isometric pixel cube (zero black background box!)
       const sz = 24;
       const ox = -24;
-      const oy = -44;
+      const oy = -42;
 
-      // 1px dark outline behind cube
-      ctx.fillStyle = '#090d17';
-      ctx.fillRect(ox - 1, oy + 7, sz + 11, sz + 11);
-
-      // Top face (skewed parallelogram)
+      // Top face (skewed parallelogram meeting front & right edges cleanly)
       ctx.save();
-      ctx.transform(1, -0.32, 0.42, 0.45, ox + 1, oy + 10);
+      ctx.transform(1, 0.14, 0.42, -0.32, ox, oy + 10);
       ctx.drawImage(this.atlas.blockAtlasCanvas, tx, ty, 16, 16, 0, 0, sz, sz);
       ctx.restore();
 
@@ -961,9 +957,9 @@ export class VoxelRenderer3D {
 
       // Right shaded side face
       ctx.save();
-      ctx.transform(0.42, -0.32, 0, 1, ox + sz, oy + 13);
+      ctx.transform(0.42, -0.32, 0, 1, ox + sz, oy + 10 + sz * 0.14);
       ctx.drawImage(this.atlas.blockAtlasCanvas, sx, sy, 16, 16, 0, 0, sz, sz);
-      ctx.fillStyle = 'rgba(6, 10, 20, 0.32)';
+      ctx.fillStyle = 'rgba(6, 10, 20, 0.30)';
       ctx.fillRect(0, 0, sz, sz);
       ctx.restore();
     }

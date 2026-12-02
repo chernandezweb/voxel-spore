@@ -394,18 +394,16 @@ function tileUV(tileIdx: number): UVRect {
 
 function makeBlockIcon(atlasCanvas: HTMLCanvasElement, topIdx: number, sideIdx: number): string {
   const c = document.createElement('canvas');
-  c.width = 18;
-  c.height = 24;
+  c.width = 16;
+  c.height = 22;
   const ctx = c.getContext('2d')!;
   ctx.imageSmoothingEnabled = false;
-  ctx.fillStyle = '#090d17';
-  ctx.fillRect(0, 0, 18, 24);
   const tx = (topIdx % ATLAS_COLS) * TEX_TILE;
   const ty = Math.floor(topIdx / ATLAS_COLS) * TEX_TILE;
   const sx = (sideIdx % ATLAS_COLS) * TEX_TILE;
   const sy = Math.floor(sideIdx / ATLAS_COLS) * TEX_TILE;
-  ctx.drawImage(atlasCanvas, tx, ty, 16, 16, 1, 1, 16, 11);
-  ctx.drawImage(atlasCanvas, sx, sy, 16, 16, 1, 12, 16, 11);
+  ctx.drawImage(atlasCanvas, tx, ty, 16, 16, 0, 0, 16, 11);
+  ctx.drawImage(atlasCanvas, sx, sy, 16, 16, 0, 11, 16, 11);
   return c.toDataURL();
 }
 
