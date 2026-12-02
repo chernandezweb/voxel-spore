@@ -999,13 +999,22 @@ export class VoxelEngine {
     this.mobs = [];
     this.drops = [];
     this.particles = [];
-    this.player.x = city.spawnX + 0.5;
-    this.player.z = city.spawnZ + 0.5;
-    this.player.y = CITY_GROUND_Y + 1;
+    const customSpawn = this.world.landmarks?.spawn;
+    if (customSpawn) {
+      this.player.x = customSpawn.x;
+      this.player.y = customSpawn.y;
+      this.player.z = customSpawn.z;
+      this.player.yaw = customSpawn.yaw;
+      this.player.pitch = customSpawn.pitch;
+    } else {
+      this.player.x = city.spawnX + 0.5;
+      this.player.z = city.spawnZ + 0.5;
+      this.player.y = CITY_GROUND_Y + 1;
+      this.player.pitch = -0.05;
+    }
     this.player.vy = 0;
-    this.player.pitch = -0.05;
     this.dayTime = 0.22;
-    this.onToast?.(`${city.name.toUpperCase()} (${city.buildingCount} BUILDINGS)`);
+    this.onToast?.(`WELCOME TO ${city.name.toUpperCase()}`);
     this.onHotbarChange?.();
     this.onHudUpdate?.();
     return city;

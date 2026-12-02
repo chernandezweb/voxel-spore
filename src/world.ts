@@ -2,6 +2,7 @@
 // Flat Uint8Array storage (6 KB/chunk), dirty-mesh tracking, & delta-only persistence.
 import { BLOCK_DEFS, BlockId } from './types';
 import { CITY_GROUND_Y, VoxelCityMap } from './cityLoader';
+import { buildCityLandmarks, CityLandmarkData } from './cityLandmarks';
 
 export const CHUNK_SIZE = 16;
 export const WORLD_H = 56; // y = 0 (bedrock) .. 55 (skyscrapers & build cap!)
@@ -71,6 +72,7 @@ export class VoxelWorld {
   chunks = new Map<string, Chunk>();
   private edits = new Map<string, BlockId>();
   city: VoxelCityMap | null = null;
+  landmarks: CityLandmarkData | null = null;
   dirtyForSave = false;
 
   constructor(seed = 20742) {
@@ -79,6 +81,7 @@ export class VoxelWorld {
 
   setCityMap(city: VoxelCityMap | null): void {
     this.city = city;
+    this.landmarks = city ? buildCityLandmarks(city.id) : null;
     this.chunks.clear();
     this.edits.clear();
   }
@@ -282,21 +285,45 @@ export class VoxelWorld {
         blocks[this.blockIndex(lx, CITY_GROUND_Y, lz)] = surf;
 
         let topY = CITY_GROUND_Y;
-        const bh = city.bldgHeight[idx];
+
+        // Check if this column is reserved for a sculpted 3D landmark/waterfront
+        let inClearZone = false;
+        if (this.landmarks) {
+          for (const [x0, z0, x1, z1] of this.landmarks.clearZones) {
+            if (wx >= x0 && wx <= x1 && wz >= z0 && wz <= z1) {
+              inClearZone = true;
+              break;
+            }
+          }
+        }
+
+        const bh = inClearZone ? 0 : city.bldgHeight[idx];
 
         if (bh > 0) {
-          const roofY = Math.min(WORLD_H - 2, CITY_GROUND_Y + bh);
+          const isHistoricCity = city.id === 'old-montreal' || city.id === 'paris';
+          const cappedBh = isHistoricCity ? Math.min(11, bh) : bh;
+          const roofY = Math.min(WORLD_H - 2, CITY_GROUND_Y + cappedBh);
           const style = city.bldgStyle[idx];
           const isEdge = city.bldgEdge[idx] === 1;
 
-          const wallBlock =
-            style === 3
-              ? BlockId.CYBER_WALL
-              : style === 2
-              ? BlockId.PLANKS
-              : style === 1
-              ? BlockId.COBBLE
-              : BlockId.STONE;
+          // City-accurate architectural palettes!
+          let wallBlock: BlockId;
+          if (city.id === 'paris') {
+            wallBlock = style % 2 === 0 ? BlockId.SAND : BlockId.COBBLE;
+          } else if (city.id === 'old-montreal') {
+            wallBlock = style === 0 ? BlockId.COBBLE : style === 1 ? BlockId.SAND : BlockId.PLANKS;
+          } else if (city.id === 'tokyo') {
+            wallBlock = style === 3 ? BlockId.CYBER_WALL : style === 1 ? BlockId.STONE : BlockId.COBBLE;
+          } else {
+            wallBlock =
+              style === 3
+                ? BlockId.CYBER_WALL
+                : style === 2
+                ? BlockId.SAND
+                : style === 1
+                ? BlockId.COBBLE
+                : BlockId.STONE;
+          }
 
           if (isEdge) {
             for (let y = CITY_GROUND_Y + 1; y < roofY; y++) {
@@ -304,42 +331,68 @@ export class VoxelWorld {
               const isWindow =
                 fy >= 2 &&
                 fy % 2 === 0 &&
-                (style === 3 ? (wx + wz) % 2 === 0 : (wx + wz) % 3 === 0);
+                (style === 3 && !isHistoricCity ? (wx + wz) % 2 === 0 : (wx + wz) % 3 === 0);
               blocks[this.blockIndex(lx, y, lz)] = isWindow ? BlockId.GLASS : wallBlock;
             }
           }
-          // Roof cap (solid walkable roof!)
-          blocks[this.blockIndex(lx, roofY, lz)] = style === 3 ? BlockId.CYBER_WALL : BlockId.STONE;
+          blocks[this.blockIndex(lx, roofY, lz)] = isHistoricCity ? BlockId.STONE : style === 3 ? BlockId.CYBER_WALL : BlockId.STONE;
           topY = roofY;
 
-          // Glowing Cyber-Crystal rooftop spire/beacon on tall skyscrapers
-          if (style === 3 && isEdge && bh >= 16 && (wx % 7 === 0 && wz % 7 === 0) && roofY + 1 < WORLD_H) {
+          if (!isHistoricCity && style === 3 && isEdge && cappedBh >= 16 && wx % 7 === 0 && wz % 7 === 0 && roofY + 1 < WORLD_H) {
             blocks[this.blockIndex(lx, roofY + 1, lz)] = BlockId.CRYSTAL_ORE;
             topY = roofY + 1;
           }
-        } else if (city.streetLight[idx] === 1 && surf !== BlockId.WATER) {
-          blocks[this.blockIndex(lx, CITY_GROUND_Y + 1, lz)] = BlockId.CYBER_WALL;
+        } else if (!inClearZone && city.streetLight[idx] === 1 && surf !== BlockId.WATER) {
+          blocks[this.blockIndex(lx, CITY_GROUND_Y + 1, lz)] = BlockId.STONE;
           blocks[this.blockIndex(lx, CITY_GROUND_Y + 2, lz)] = BlockId.TORCH;
           topY = CITY_GROUND_Y + 2;
-        } else if (surf === BlockId.GRASS && lx >= 2 && lx < CHUNK_SIZE - 2 && lz >= 2 && lz < CHUNK_SIZE - 2) {
+        } else if (!inClearZone && surf === BlockId.GRASS && lx >= 2 && lx < CHUNK_SIZE - 2 && lz >= 2 && lz < CHUNK_SIZE - 2) {
           const r = hash2D(wx, wz, this.seed + 303);
-          if (r > 0.965) {
-            blocks[this.blockIndex(lx, CITY_GROUND_Y + 1, lz)] = BlockId.WOOD;
-            blocks[this.blockIndex(lx, CITY_GROUND_Y + 2, lz)] = BlockId.WOOD;
-            blocks[this.blockIndex(lx, CITY_GROUND_Y + 3, lz)] = BlockId.LEAVES;
-            topY = CITY_GROUND_Y + 3;
+          if (r > 0.968) {
+            for (let ty = 1; ty <= 3; ty++) blocks[this.blockIndex(lx, CITY_GROUND_Y + ty, lz)] = BlockId.WOOD;
+            for (let dz = -1; dz <= 1; dz++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                blocks[this.blockIndex(lx + dx, CITY_GROUND_Y + 4, lz + dz)] = BlockId.LEAVES;
+              }
+            }
+            blocks[this.blockIndex(lx, CITY_GROUND_Y + 5, lz)] = BlockId.LEAVES;
+            topY = CITY_GROUND_Y + 5;
           }
         }
 
-        // Apply any player edits
+        heightMap[lz * CHUNK_SIZE + lx] = topY;
+      }
+    }
+
+    // Stamp sculpted 3D landmarks (Jacques Cartier Bridge, boats, Clock Tower, Ferris wheel, Eiffel Tower, Mount Royal!)
+    const stamp = this.landmarks?.byChunk.get(this.chunkKey(cx, cz));
+    if (stamp) {
+      for (let i = 0; i < stamp.length; i += 4) {
+        const lx = stamp[i];
+        const y = stamp[i + 1];
+        const lz = stamp[i + 2];
+        const b = stamp[i + 3];
+        blocks[this.blockIndex(lx, y, lz)] = b;
+      }
+    }
+
+    // Apply any player edits & refresh column heightMap
+    for (let lz = 0; lz < CHUNK_SIZE; lz++) {
+      const wz = baseZ + lz;
+      for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+        const wx = baseX + lx;
         for (let y = 1; y < WORLD_H; y++) {
           const edited = this.edits.get(this.editKey(wx, y, wz));
-          if (edited !== undefined) {
-            blocks[this.blockIndex(lx, y, lz)] = edited;
-            if (edited !== BlockId.AIR && y > topY) topY = y;
+          if (edited !== undefined) blocks[this.blockIndex(lx, y, lz)] = edited;
+        }
+        let top = 0;
+        for (let y = WORLD_H - 1; y >= 0; y--) {
+          if (blocks[this.blockIndex(lx, y, lz)] !== BlockId.AIR) {
+            top = y;
+            break;
           }
         }
-        heightMap[lz * CHUNK_SIZE + lx] = topY;
+        heightMap[lz * CHUNK_SIZE + lx] = top;
       }
     }
 
