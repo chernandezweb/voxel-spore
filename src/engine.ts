@@ -418,26 +418,55 @@ export class VoxelEngine {
     const wantMine = this.actionMine || this.keys.has('KeyJ');
     const wantPlace = this.actionPlace || this.keys.has('KeyF');
 
-    // Attack mob in front of crosshair if clicking mine
+    // Exact 3D Ray-vs-AABB hit check against mobs (reliable from any angle & distance!)
     if (wantMine && this.player.swingPhase <= 0.05) {
       const p = this.player;
+      const ox = p.x;
+      const oy = p.y + 1.52;
+      const oz = p.z;
       const cp = Math.cos(p.pitch);
       const fx = Math.sin(p.yaw) * cp;
       const fy = Math.sin(p.pitch);
       const fz = -Math.cos(p.yaw) * cp;
 
+      let closestMob: MobEntity | null = null;
+      let closestDist = 4.6;
+
       for (const m of this.mobs) {
-        const vx = m.x - p.x;
-        const vy = m.y + 0.55 - (p.y + 1.52);
-        const vz = m.z - p.z;
-        const dist = Math.hypot(vx, vy, vz);
-        if (dist > 4.0) continue;
-        const dot = (vx * fx + vy * fy + vz * fz) / Math.max(0.01, dist);
-        if (dot > 0.90) {
-          this.damageMob(m, 25);
-          p.swingPhase = 1;
-          return;
+        const halfW = m.kind === 'golem' ? 0.72 : 0.56;
+        const height = m.kind === 'golem' ? 1.95 : m.kind === 'sporeling' ? 1.35 : 0.95;
+
+        // Slab Ray-AABB intersection
+        const invX = fx !== 0 ? 1 / fx : 1e9;
+        const invY = fy !== 0 ? 1 / fy : 1e9;
+        const invZ = fz !== 0 ? 1 / fz : 1e9;
+
+        const tx1 = (m.x - halfW - ox) * invX;
+        const tx2 = (m.x + halfW - ox) * invX;
+        let tmin = Math.min(tx1, tx2);
+        let tmax = Math.max(tx1, tx2);
+
+        const ty1 = (m.y - 0.1 - oy) * invY;
+        const ty2 = (m.y + height - oy) * invY;
+        tmin = Math.max(tmin, Math.min(ty1, ty2));
+        tmax = Math.min(tmax, Math.max(ty1, ty2));
+
+        const tz1 = (m.z - halfW - oz) * invZ;
+        const tz2 = (m.z + halfW - oz) * invZ;
+        tmin = Math.max(tmin, Math.min(tz1, tz2));
+        tmax = Math.min(tmax, Math.max(tz1, tz2));
+
+        if (tmax >= Math.max(0, tmin) && tmin < closestDist) {
+          closestDist = Math.max(0, tmin);
+          closestMob = m;
         }
+      }
+
+      if (closestMob) {
+        this.damageMob(closestMob, 25);
+        p.swingPhase = 1;
+        this.mining.active = false;
+        return;
       }
     }
 
@@ -758,9 +787,21 @@ export class VoxelEngine {
 
   private damageMob(m: MobEntity, dmg: number): void {
     m.hp -= dmg;
-    m.hitFlash = 0.14;
+    m.hitFlash = 0.16;
     soundEngine.playHit();
     this.addTrauma(0.28);
+    // Punchy knockback away from player!
+    const kx = m.x - this.player.x;
+    const kz = m.z - this.player.z;
+    const kd = Math.max(0.1, Math.hypot(kx, kz));
+    const nx = m.x + (kx / kd) * 0.55;
+    const nz = m.z + (kz / kd) * 0.55;
+    const gh = this.world.getGroundHeight(Math.floor(nx), Math.floor(nz));
+    if (Math.abs(gh - m.y) <= 1.2) {
+      m.x = nx;
+      m.z = nz;
+      m.y = gh;
+    }
     this.spawnBlockParticles(m.x, m.y + 0.5, m.z, m.kind === 'slime' ? '#22e58a' : '#ff4466', 6);
 
     if (m.hp <= 0) {
@@ -806,15 +847,15 @@ export class VoxelEngine {
       }
 
       const dx = p.x - d.x;
-      const dy = p.y + 0.7 - d.y;
+      const dy = p.y + 0.5 - d.y;
       const dz = p.z - d.z;
       const dist = Math.hypot(dx, dy, dz);
-      if (d.age > 0.25 && dist < 2.6) {
-        d.x += (dx / Math.max(0.1, dist)) * dt * 6.5;
-        d.y += (dy / Math.max(0.1, dist)) * dt * 6.5;
-        d.z += (dz / Math.max(0.1, dist)) * dt * 6.5;
+      if (d.age > 0.2 && dist < 2.6) {
+        d.x += (dx / Math.max(0.1, dist)) * dt * 8.0;
+        d.y += (dy / Math.max(0.1, dist)) * dt * 6.0;
+        d.z += (dz / Math.max(0.1, dist)) * dt * 8.0;
       }
-      if (d.age > 0.25 && dist < 0.85) {
+      if (d.age > 0.2 && dist < 1.25) {
         if (this.addItem(d.block, 1)) {
           soundEngine.playPickup();
           this.drops.splice(i, 1);

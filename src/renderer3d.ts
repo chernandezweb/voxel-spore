@@ -528,7 +528,7 @@ export class VoxelRenderer3D {
     }
     gl.depthMask(true);
 
-    // 3. Draw All 3D Sprite-Stacked Billboards (Mobs + Cyber Torches) in ONE Draw Call!
+    // 3. Draw Cyber Torches as 3D Sprite-Stacked Billboards
     const rightX = Math.cos(p.yaw);
     const rightZ = Math.sin(p.yaw);
     const spriteVerts: number[] = [];
@@ -550,7 +550,6 @@ export class VoxelRenderer3D {
       const y0 = bottomY;
       const y1 = bottomY + h;
 
-      // Double-sided (disable cull face during billboard pass)
       spriteVerts.push(x0, y0, z0, uv.u0, uv.v1, 1.0, emissive);
       spriteVerts.push(x1, y0, z1, uv.u1, uv.v1, 1.0, emissive);
       spriteVerts.push(x1, y1, z1, uv.u1, uv.v0, 1.0, emissive);
@@ -560,32 +559,11 @@ export class VoxelRenderer3D {
       spriteVerts.push(x0, y1, z0, uv.u0, uv.v0, 1.0, emissive);
     };
 
-    // Cyber Torches from visible chunks
     const tUV = this.atlas.torchCell.uv;
     for (const m of visibleMeshes) {
       for (let i = 0; i < m.torches.length; i += 3) {
         pushBillboard(m.torches[i], m.torches[i + 1], m.torches[i + 2], 0.85, 0.95, tUV, 1.0);
       }
-    }
-
-    // Directional 3D Sprite-Stacked Mobs!
-    for (const mob of e.mobs) {
-      const frames =
-        mob.kind === 'slime'
-          ? this.atlas.slimeFrames
-          : mob.kind === 'golem'
-          ? this.atlas.golemFrames
-          : this.atlas.sporelingFrames;
-      // Pick exact baked angle relative to camera view direction!
-      const viewAng = Math.atan2(eyeZ - mob.z, eyeX - mob.x);
-      const rel = ((viewAng - mob.facing) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
-      const idx = Math.round((rel / (Math.PI * 2)) * frames.length) % frames.length;
-      const cell = frames[idx];
-      const uv = mob.hitFlash > 0 ? cell.flashUv : cell.uv;
-      const hop = Math.abs(Math.sin(mob.hopPhase)) * 0.22;
-      const size = mob.kind === 'golem' ? 1.55 : mob.kind === 'sporeling' ? 1.25 : 0.95;
-      const em = mob.kind === 'sporeling' || mob.hitFlash > 0 ? 0.9 : 0.15;
-      pushBillboard(mob.x, mob.y + hop, mob.z, size, size, uv, em);
     }
 
     if (spriteVerts.length > 0) {
@@ -597,47 +575,135 @@ export class VoxelRenderer3D {
       gl.drawArrays(gl.TRIANGLES, 0, spriteVerts.length / 7);
     }
 
-    // 4. Dropped Item Cubes & Block Debris Particles (using block atlas!)
-    const dropVerts: number[] = [];
-    for (const d of e.drops) {
-      const uv = this.atlas.blockSideUV[d.block] || this.atlas.blockTopUV[BlockId.DIRT];
-      const bobY = d.y + 0.12 + Math.sin(e.globalTime * 5 + d.id) * 0.1;
-      const s = 0.34;
-      const hw = s * 0.5;
-      const x0 = d.x - rightX * hw;
-      const z0 = d.z - rightZ * hw;
-      const x1 = d.x + rightX * hw;
-      const z1 = d.z + rightZ * hw;
-      dropVerts.push(x0, bobY, z0, uv.u0, uv.v1, 1.0, 0.3);
-      dropVerts.push(x1, bobY, z1, uv.u1, uv.v1, 1.0, 0.3);
-      dropVerts.push(x1, bobY + s, z1, uv.u1, uv.v0, 1.0, 0.3);
-      dropVerts.push(x0, bobY, z0, uv.u0, uv.v1, 1.0, 0.3);
-      dropVerts.push(x1, bobY + s, z1, uv.u1, uv.v0, 1.0, 0.3);
-      dropVerts.push(x0, bobY + s, z0, uv.u0, uv.v0, 1.0, 0.3);
+    // 4. True 3D Voxel Mobs, Spinning 3D Dropped Item Cubes & 3D Particles (ZERO paper flatness!)
+    const dynVerts: number[] = [];
+
+    const pushRotatedBox = (
+      cx: number,
+      bottomY: number,
+      cz: number,
+      w: number,
+      h: number,
+      d: number,
+      yaw: number,
+      topUV: UVRect,
+      sideUV: UVRect,
+      emissive: number,
+      shadeBoost = 1.0
+    ) => {
+      const ca = Math.cos(yaw);
+      const sa = Math.sin(yaw);
+      const hw = w * 0.5;
+      const hd = d * 0.5;
+
+      const rot = (lx: number, lz: number): [number, number] => [
+        cx + lx * ca - lz * sa,
+        cz + lx * sa + lz * ca,
+      ];
+
+      const [x00, z00] = rot(-hw, -hd);
+      const [x10, z10] = rot(hw, -hd);
+      const [x11, z11] = rot(hw, hd);
+      const [x01, z01] = rot(-hw, hd);
+      const y0 = bottomY;
+      const y1 = bottomY + h;
+
+      const quad = (
+        ax: number, ay: number, az: number,
+        bx: number, by: number, bz: number,
+        cx2: number, cy2: number, cz2: number,
+        dx: number, dy: number, dz: number,
+        uv: UVRect,
+        l: number
+      ) => {
+        const lt = l * shadeBoost;
+        dynVerts.push(ax, ay, az, uv.u0, uv.v1, lt, emissive);
+        dynVerts.push(bx, by, bz, uv.u1, uv.v1, lt, emissive);
+        dynVerts.push(cx2, cy2, cz2, uv.u1, uv.v0, lt, emissive);
+        dynVerts.push(ax, ay, az, uv.u0, uv.v1, lt, emissive);
+        dynVerts.push(cx2, cy2, cz2, uv.u1, uv.v0, lt, emissive);
+        dynVerts.push(dx, dy, dz, uv.u0, uv.v0, lt, emissive);
+      };
+
+      // Top & Bottom
+      quad(x01, y1, z01, x11, y1, z11, x10, y1, z10, x00, y1, z00, topUV, 1.0);
+      quad(x00, y0, z00, x10, y0, z10, x11, y0, z11, x01, y0, z01, sideUV, 0.58);
+      // 4 Sides
+      quad(x01, y0, z01, x11, y0, z11, x11, y1, z11, x01, y1, z01, sideUV, 0.88);
+      quad(x10, y0, z10, x00, y0, z00, x00, y1, z00, x10, y1, z10, sideUV, 0.82);
+      quad(x11, y0, z11, x10, y0, z10, x10, y1, z10, x11, y1, z11, sideUV, 0.76);
+      quad(x00, y0, z00, x01, y0, z01, x01, y1, z01, x00, y1, z00, sideUV, 0.74);
+    };
+
+    // 4a. True 3D Blocky Voxel Mobs (never look like paper from any angle!)
+    for (const mob of e.mobs) {
+      const hop = Math.abs(Math.sin(mob.hopPhase)) * 0.22;
+      const flash = mob.hitFlash > 0;
+      const em = flash ? 1.0 : mob.kind === 'sporeling' ? 0.85 : 0.2;
+      const boost = flash ? 1.8 : 1.0;
+      const by = mob.y + hop;
+      const yaw = mob.facing;
+
+      if (mob.kind === 'slime') {
+        // Chunky bouncy emerald voxel slime cube + glowing top crown
+        const uv = flash ? this.atlas.blockTopUV[BlockId.GLASS] : this.atlas.blockTopUV[BlockId.GRASS];
+        pushRotatedBox(mob.x, by, mob.z, 0.78, 0.72, 0.78, yaw, uv, uv, em, boost);
+        const eyeUV = this.atlas.blockTopUV[BlockId.BEDROCK];
+        const fx = Math.cos(yaw) * 0.38;
+        const fz = Math.sin(yaw) * 0.38;
+        const rx = -Math.sin(yaw) * 0.18;
+        const rz = Math.cos(yaw) * 0.18;
+        pushRotatedBox(mob.x + fx + rx, by + 0.34, mob.z + fz + rz, 0.14, 0.14, 0.14, yaw, eyeUV, eyeUV, 0, 1);
+        pushRotatedBox(mob.x + fx - rx, by + 0.34, mob.z + fz - rz, 0.14, 0.14, 0.14, yaw, eyeUV, eyeUV, 0, 1);
+      } else if (mob.kind === 'sporeling') {
+        // Cyber-Spore night creeper: violet voxel body + glowing crimson mushroom cap + cyan eyes!
+        const bodyUV = flash ? this.atlas.blockTopUV[BlockId.GLASS] : this.atlas.blockTopUV[BlockId.SPORE_GRASS];
+        const capUV = flash ? this.atlas.blockTopUV[BlockId.GLASS] : this.atlas.blockTopUV[BlockId.TNT];
+        const eyeUV = this.atlas.blockTopUV[BlockId.CRYSTAL_ORE];
+        pushRotatedBox(mob.x, by, mob.z, 0.56, 0.92, 0.56, yaw, bodyUV, bodyUV, em, boost);
+        pushRotatedBox(mob.x, by + 0.88, mob.z, 0.92, 0.36, 0.92, yaw, capUV, capUV, 0.9, boost);
+        const fx = Math.cos(yaw) * 0.28;
+        const fz = Math.sin(yaw) * 0.28;
+        const rx = -Math.sin(yaw) * 0.14;
+        const rz = Math.cos(yaw) * 0.14;
+        pushRotatedBox(mob.x + fx + rx, by + 0.58, mob.z + fz + rz, 0.12, 0.14, 0.12, yaw, eyeUV, eyeUV, 1.0, 1.2);
+        pushRotatedBox(mob.x + fx - rx, by + 0.58, mob.z + fz - rz, 0.12, 0.14, 0.12, yaw, eyeUV, eyeUV, 1.0, 1.2);
+      } else {
+        // Chunky Stone Golem: armored stone legs + wide torso + glowing Cyber-Crystal core + head!
+        const stoneUV = flash ? this.atlas.blockTopUV[BlockId.GLASS] : this.atlas.blockSideUV[BlockId.COBBLE];
+        const coreUV = this.atlas.blockTopUV[BlockId.CRYSTAL_ORE];
+        pushRotatedBox(mob.x, by, mob.z, 0.92, 0.55, 0.64, yaw, stoneUV, stoneUV, em, boost);
+        pushRotatedBox(mob.x, by + 0.55, mob.z, 1.15, 0.85, 0.78, yaw, stoneUV, stoneUV, em, boost);
+        pushRotatedBox(mob.x, by + 1.40, mob.z, 0.66, 0.52, 0.62, yaw, stoneUV, stoneUV, em, boost);
+        const fx = Math.cos(yaw) * 0.38;
+        const fz = Math.sin(yaw) * 0.38;
+        pushRotatedBox(mob.x + fx, by + 0.80, mob.z + fz, 0.28, 0.28, 0.16, yaw, coreUV, coreUV, 1.0, 1.2);
+      }
     }
 
+    // 4b. Spinning 3D Mini Voxel Cubes for Dropped Items (just like Minecraft!)
+    for (const d of e.drops) {
+      const topUV = this.atlas.blockTopUV[d.block] || this.atlas.blockTopUV[BlockId.DIRT];
+      const sideUV = this.atlas.blockSideUV[d.block] || this.atlas.blockSideUV[BlockId.DIRT];
+      const bobY = d.y + 0.14 + Math.sin(e.globalTime * 4.5 + d.id) * 0.08;
+      const spin = e.globalTime * 2.2 + d.id;
+      pushRotatedBox(d.x, bobY, d.z, 0.28, 0.28, 0.28, spin, topUV, sideUV, 0.25, 1.05);
+    }
+
+    // 4c. 3D Block Debris Particles (tiny tumbling voxel cubes!)
     for (const pt of e.particles) {
       const uv = this.atlas.blockTopUV[BlockId.CYBER_WALL];
-      const s = pt.size * 0.055;
-      const hw = s * 0.5;
-      const x0 = pt.x - rightX * hw;
-      const z0 = pt.z - rightZ * hw;
-      const x1 = pt.x + rightX * hw;
-      const z1 = pt.z + rightZ * hw;
-      dropVerts.push(x0, pt.y, z0, uv.u0, uv.v1, 1.0, 0.6);
-      dropVerts.push(x1, pt.y, z1, uv.u1, uv.v1, 1.0, 0.6);
-      dropVerts.push(x1, pt.y + s, z1, uv.u1, uv.v0, 1.0, 0.6);
-      dropVerts.push(x0, pt.y, z0, uv.u0, uv.v1, 1.0, 0.6);
-      dropVerts.push(x1, pt.y + s, z1, uv.u1, uv.v0, 1.0, 0.6);
-      dropVerts.push(x0, pt.y + s, z0, uv.u0, uv.v0, 1.0, 0.6);
+      const s = pt.size * 0.045;
+      pushRotatedBox(pt.x, pt.y, pt.z, s, s, s, e.globalTime * 6, uv, uv, 0.55, 1.0);
     }
 
-    if (dropVerts.length > 0) {
+    if (dynVerts.length > 0) {
+      gl.enable(gl.CULL_FACE);
       gl.bindTexture(gl.TEXTURE_2D, this.blockTex);
       gl.bindBuffer(gl.ARRAY_BUFFER, this.dynBuf);
-      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(dropVerts), gl.DYNAMIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(dynVerts), gl.DYNAMIC_DRAW);
       this.bindVertexLayout();
-      gl.drawArrays(gl.TRIANGLES, 0, dropVerts.length / 7);
+      gl.drawArrays(gl.TRIANGLES, 0, dynVerts.length / 7);
     }
 
     // 5. Crisp 3D Voxel Selection Wireframe around Aimed Block!
