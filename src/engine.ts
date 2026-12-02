@@ -347,9 +347,10 @@ export class VoxelEngine {
       }
       p.vy -= (p.inWater ? 11 : 22) * dt;
       const nextY = p.y + p.vy * dt;
-      if (p.vy < 0) {
+      if (p.vy <= 0) {
         if (!this.canStandAt(p.x, nextY, p.z)) {
-          p.y = Math.floor(p.y);
+          // Land cleanly on top surface of the solid block beneath feet
+          p.y = Math.floor(nextY) + 1;
           p.vy = 0;
           p.onGround = true;
         } else {
@@ -378,8 +379,8 @@ export class VoxelEngine {
 
   private canStandAt(wx: number, wy: number, wz: number): boolean {
     const r = 0.28;
-    const minY = Math.floor(wy + 0.02);
-    const maxY = Math.floor(wy + 1.65);
+    const minY = Math.floor(wy);
+    const maxY = Math.floor(wy + 1.68);
     const corners: [number, number][] = [
       [wx - r, wz - r],
       [wx + r, wz - r],
@@ -894,6 +895,10 @@ export class VoxelEngine {
         this.player.flying = this.player.creative;
         if (Array.isArray(data.player.hotbar)) {
           this.player.hotbar = data.player.hotbar;
+        }
+        // Unstick if a previous save had player inside a solid block
+        if (!this.canStandAt(this.player.x, this.player.y, this.player.z)) {
+          this.player.y = this.world.getGroundHeight(Math.floor(this.player.x), Math.floor(this.player.z));
         }
       }
       if (typeof data.dayTime === 'number') this.dayTime = data.dayTime;
